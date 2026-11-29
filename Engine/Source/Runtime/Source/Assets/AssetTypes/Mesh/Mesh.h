@@ -17,8 +17,54 @@ namespace Lumina
 {
     namespace MeshBuffers
     {
+        // Bytes of each stream a geometry block holds; LODBounds includes the per-run entries after the per-meshlet ones.
+        struct FMeshGeometryBytes
+        {
+            uint64 Meshlets     = 0;
+            uint64 Spheres      = 0;
+            uint64 Cones        = 0;
+            uint64 Vertices     = 0;
+            uint64 Positions    = 0;
+            uint64 VertexRefs   = 0;
+            uint64 UV1s         = 0;
+            uint64 Colors       = 0;
+            uint64 Triangles    = 0;
+            uint64 BonePalettes = 0;
+            uint64 BoneIndices  = 0;
+            uint64 LODBounds    = 0;
+        };
+
+        // Where each stream starts in a geometry block, and the block's size.
+        struct FMeshGeometryLayout
+        {
+            uint64 Meshlets     = 0;
+            uint64 Spheres      = 0;
+            uint64 Cones        = 0;
+            uint64 Vertices     = 0;
+            uint64 Positions    = 0;
+            uint64 VertexRefs   = 0;
+            uint64 UV1s         = 0;
+            uint64 Colors       = 0;
+            uint64 Triangles    = 0;
+            uint64 BonePalettes = 0;
+            uint64 BoneIndices  = 0;
+            uint64 LODBounds    = 0;
+            uint64 Size         = 0;
+        };
+
         // Uploads the geometry and writes its header, for a resource with or without a CMesh, keeping the CPU streams and resolve entries as they are.
         RUNTIME_API void CreateForResource(FMeshResource& Resource);
+
+        // A static mesh's stream sizes from its counts; bLODBounds adds per-meshlet and per-run cull bounds.
+        RUNTIME_API FMeshGeometryBytes GetStaticGeometryBytes(uint32 Meshlets, uint32 Vertices, uint32 VertexRefWords,
+                                                              uint32 Triangles, bool bColors, bool bLODBounds);
+
+        // The block layout CreateForResource uses, so a GPU pass can fill a block CreateForFilledBlock adopts.
+        RUNTIME_API FMeshGeometryLayout GetGeometryLayout(const FMeshGeometryBytes& Bytes);
+
+        // CreateForResource for a block already written in GetGeometryLayout's layout; reads no CPU streams.
+        RUNTIME_API void CreateForFilledBlock(FMeshResource& Resource, const RHI::FGPUAllocation& Block,
+                                              const FMeshGeometryBytes& Bytes, uint32 MeshletCount);
 
         // Republishes the distance field and impostor textures on the same header slot, so cached instances need no new address.
         RUNTIME_API void RefreshTextures(FMeshResource& Resource);

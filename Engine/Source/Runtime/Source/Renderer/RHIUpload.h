@@ -15,6 +15,10 @@ namespace Lumina::RHI
                                        FTextureH Source, uint32 SourceLayer, uint32 SourceMip,
                                        uint32 Width, uint32 Height);
 
+    // A GPU-side buffer copy with no staging, riding the same flush; RetireAfter is freed once the flush has copied.
+    RUNTIME_API void UploadBufferCopy(const FGPUAllocation& Dest, uint64 DestOffset, GPUPtr Source, uint64 Size,
+                                      const FGPUAllocation& RetireAfter = {});
+
     // Enqueue a full-texture clear to an RGBA float value (no staging). Thread-safe.
     RUNTIME_API void UploadClearTexture(FTextureH Dest, const float Value[4]);
 

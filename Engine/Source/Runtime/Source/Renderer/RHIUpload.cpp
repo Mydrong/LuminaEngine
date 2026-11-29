@@ -437,6 +437,24 @@ namespace Lumina::RHI
         GUpload.QueuedOps.store((uint32)GUpload.Queue.Num(), std::memory_order_relaxed);
     }
 
+    void UploadBufferCopy(const FGPUAllocation& Dest, uint64 DestOffset, GPUPtr Source, uint64 Size,
+                          const FGPUAllocation& RetireAfter)
+    {
+        ASSERT(DestOffset <= Dest.Size && Size <= Dest.Size - DestOffset, "buffer copy runs past its allocation");
+
+        // A Buffer op reads any GPU address, so its source need not be staging.
+        FUploadOp Op;
+        Op.Type         = EUploadOp::Buffer;
+        Op.Staging      = Source;
+        Op.OwnedStaging = RetireAfter;
+        Op.BufferDest   = Dest.Gpu + DestOffset;
+        Op.Size         = Size;
+
+        FScopeLock Lock(GUpload.Mutex);
+        GUpload.Queue.Add(Op);
+        GUpload.QueuedOps.store((uint32)GUpload.Queue.Num(), std::memory_order_relaxed);
+    }
+
     void UploadClearTexture(FTextureH Dest, const float Value[4])
     {
         if (!IsValid(Dest))
