@@ -571,6 +571,106 @@ namespace Lumina
         }
     }
 
+    namespace
+    {
+        // Stream addresses, stats and the header for a block holding Bytes at Layout's offsets.
+        void PublishGeometry(FMeshResource& Resource, const RHI::FGPUAllocation& Block,
+                             const MeshBuffers::FMeshGeometryBytes& Bytes, const MeshBuffers::FMeshGeometryLayout& Layout,
+                             uint32 MeshletCount)
+        {
+            FMeshResource::FMeshBuffers& MB = Resource.MeshBuffers;
+            MB.ReleaseGeometryBuffers();
+
+            MB.GeometryBlock         = Block;
+            MB.VertexStreamBytes     = Bytes.Vertices + Bytes.Positions + Bytes.VertexRefs + Bytes.UV1s + Bytes.Colors;
+            MeshGeometryStats::Add((int64)Block.Size, (int64)MB.VertexStreamBytes);
+            MB.MeshletBuffer         = Block.Gpu + Layout.Meshlets;
+            MB.MeshletSphereBuffer   = Block.Gpu + Layout.Spheres;
+            MB.MeshletConeBuffer     = Block.Gpu + Layout.Cones;
+            MB.MeshletVertexBuffer   = Block.Gpu + Layout.Vertices;
+            MB.MeshletPositionBuffer  = Bytes.Positions  != 0 ? Block.Gpu + Layout.Positions  : 0;
+            MB.MeshletVertexRefBuffer = Bytes.VertexRefs != 0 ? Block.Gpu + Layout.VertexRefs : 0;
+            MB.VertexUV1Buffer        = Bytes.UV1s       != 0 ? Block.Gpu + Layout.UV1s       : 0;
+            MB.VertexColorBuffer      = Bytes.Colors     != 0 ? Block.Gpu + Layout.Colors     : 0;
+            MB.MeshletTriangleBuffer  = Block.Gpu + Layout.Triangles;
+            MB.MeshletLODBoundsBuffer = Bytes.LODBounds  != 0 ? Block.Gpu + Layout.LODBounds  : 0;
+
+            // Null for a static mesh; SkinVertex reads that as bind pose rather than misreading the indices.
+            const bool bBones = Bytes.BonePalettes != 0 && Bytes.BoneIndices != 0;
+            MB.MeshletBonePaletteBuffer = bBones ? Block.Gpu + Layout.BonePalettes : 0;
+            MB.MeshletBoneIndexBuffer   = bBones ? Block.Gpu + Layout.BoneIndices  : 0;
+            MB.MeshletCount          = MeshletCount;
+
+            // The header publishes the heap slot, and a failed allocation leaves the sentinel every SDF path gates on.
+            CreateDistanceFieldTexture(Resource);
+            CreateImpostorTextures(Resource);
+
+            if (MB.MeshletHeaderSlot == MeshletHeaderSlab::kNullSlot)
+            {
+                MB.MeshletHeaderSlot = MeshletHeaderSlab::Acquire();
+            }
+            MeshletHeaderSlab::Write(MB.MeshletHeaderSlot, MakeMeshletHeader(Resource));
+
+            // Read after the header write is queued, so it names that write's batch or a later one.
+            MB.UploadBatch = RHI::Upload::BatchForQueuedOps();
+        }
+    }
+
+    MeshBuffers::FMeshGeometryBytes MeshBuffers::GetStaticGeometryBytes(uint32 Meshlets, uint32 Vertices, uint32 VertexRefWords,
+                                                                        uint32 Triangles, bool bColors, bool bLODBounds)
+    {
+        FMeshGeometryBytes Bytes;
+        Bytes.Meshlets   = sizeof(FMeshlet)              * (uint64)Meshlets;
+        Bytes.Spheres    = sizeof(FMeshletSphere)        * (uint64)Meshlets;
+        Bytes.Cones      = sizeof(FMeshletCone)          * (uint64)Meshlets;
+        Bytes.Vertices   = sizeof(FMeshVertexAttributes) * (uint64)Vertices;
+        Bytes.Positions  = sizeof(FMeshVertexPosition)   * (uint64)Vertices;
+        Bytes.VertexRefs = sizeof(uint32)                * (uint64)VertexRefWords;
+        Bytes.Colors     = bColors ? sizeof(uint32) * (uint64)Vertices : 0u;
+        Bytes.Triangles  = sizeof(uint32)                * (uint64)Triangles;
+        if (bLODBounds)
+        {
+            const uint64 Runs = ((uint64)Meshlets + MESHLET_CULL_GROUP_SIZE - 1) / MESHLET_CULL_GROUP_SIZE;
+            Bytes.LODBounds = sizeof(FMeshletLODBounds) * ((uint64)Meshlets + 2 * Runs);
+        }
+        return Bytes;
+    }
+
+    MeshBuffers::FMeshGeometryLayout MeshBuffers::GetGeometryLayout(const FMeshGeometryBytes& Bytes)
+    {
+        FMeshGeometryLayout Layout;
+        auto Reserve = [&Layout](uint64 StreamBytes)
+        {
+            const uint64 Offset = Math::AlignUp(Layout.Size, (uint64)RHI::kDefaultAlign);
+            Layout.Size = Offset + StreamBytes;
+            return Offset;
+        };
+
+        Layout.Meshlets     = Reserve(Bytes.Meshlets);
+        Layout.Spheres      = Reserve(Bytes.Spheres);
+        Layout.Cones        = Reserve(Bytes.Cones);
+        Layout.Vertices     = Reserve(Bytes.Vertices);
+        Layout.Positions    = Reserve(Bytes.Positions);
+        Layout.VertexRefs   = Reserve(Bytes.VertexRefs);
+        Layout.UV1s         = Reserve(Bytes.UV1s);
+        Layout.Colors       = Reserve(Bytes.Colors);
+        Layout.Triangles    = Reserve(Bytes.Triangles);
+        Layout.BonePalettes = Reserve(Bytes.BonePalettes);
+        Layout.BoneIndices  = Reserve(Bytes.BoneIndices);
+        Layout.LODBounds    = Reserve(Bytes.LODBounds);
+        return Layout;
+    }
+
+    void MeshBuffers::CreateForFilledBlock(FMeshResource& Resource, const RHI::FGPUAllocation& Block,
+                                           const FMeshGeometryBytes& Bytes, uint32 MeshletCount)
+    {
+        LUMINA_MEMORY_SCOPE("Meshes");
+        LUMINA_PROFILE_SCOPE();
+
+        RHI::SetDebugName(Block.Gpu, "Mesh.Geometry");
+        PublishGeometry(Resource, Block, Bytes, GetGeometryLayout(Bytes), MeshletCount);
+    }
+
     void MeshBuffers::CreateForResource(FMeshResource& Resource)
     {
         LUMINA_MEMORY_SCOPE("Meshes");
@@ -595,7 +695,6 @@ namespace Lumina
         }
 
         const FMeshletData& MData = Resource.MeshletData;
-        FMeshResource::FMeshBuffers& MB = Resource.MeshBuffers;
 
         // The GPU bone fetch is unbounded, so a mesh outrunning its skeleton reads garbage matrices.
         if (bSkinned)
@@ -612,17 +711,18 @@ namespace Lumina
         const uint64 VertStride = bSkinned ? sizeof(FMeshletSkinnedVertex) : sizeof(FMeshVertexAttributes);
         const uint64 VertCount  = bSkinned ? MData.MeshletSkinnedVertices.Num() : MData.VertexAttributes.Num();
 
-        const uint64 MeshletBytes  = sizeof(FMeshlet)       * MData.Meshlets.Num();
-        const uint64 SphereBytes   = sizeof(FMeshletSphere) * MData.MeshletSpheres.Num();
-        const uint64 ConeBytes     = sizeof(FMeshletCone)   * MData.MeshletCones.Num();
-        const uint64 VertexBytes   = VertCount              * VertStride;
-        const uint64 PositionBytes = sizeof(FMeshVertexPosition) * MData.VertexPositions.Num();
-        const uint64 RefBytes      = sizeof(uint32)         * MData.MeshletVertexRefs.Num();
-        const uint64 UV1Bytes      = sizeof(uint32)         * MData.VertexUV1s.Num();
-        const uint64 ColorBytes    = sizeof(uint32)         * MData.VertexColors.Num();
-        const uint64 TriangleBytes = sizeof(uint32)         * MData.MeshletTriangles.Num();
-        const uint64 PaletteBytes  = sizeof(FMeshletBonePalette) * MData.MeshletBonePalettes.Num();
-        const uint64 BoneIdxBytes  = sizeof(uint32)         * MData.MeshletBoneIndices.Num();
+        FMeshGeometryBytes Bytes;
+        Bytes.Meshlets     = sizeof(FMeshlet)       * MData.Meshlets.Num();
+        Bytes.Spheres      = sizeof(FMeshletSphere) * MData.MeshletSpheres.Num();
+        Bytes.Cones        = sizeof(FMeshletCone)   * MData.MeshletCones.Num();
+        Bytes.Vertices     = VertCount              * VertStride;
+        Bytes.Positions    = sizeof(FMeshVertexPosition) * MData.VertexPositions.Num();
+        Bytes.VertexRefs   = sizeof(uint32)         * MData.MeshletVertexRefs.Num();
+        Bytes.UV1s         = sizeof(uint32)         * MData.VertexUV1s.Num();
+        Bytes.Colors       = sizeof(uint32)         * MData.VertexColors.Num();
+        Bytes.Triangles    = sizeof(uint32)         * MData.MeshletTriangles.Num();
+        Bytes.BonePalettes = sizeof(FMeshletBonePalette) * MData.MeshletBonePalettes.Num();
+        Bytes.BoneIndices  = sizeof(uint32)         * MData.MeshletBoneIndices.Num();
         // Only a complete array is published; a partial one would be indexed past its end by the cull.
         const bool bLODBounds = MData.MeshletLODBounds.Num() == MData.Meshlets.Num() && MData.MeshletSpheres.Num() == MData.Meshlets.Num();
         TVector<FMeshletLODBounds> RunBounds;
@@ -631,44 +731,24 @@ namespace Lumina
             BuildMeshletRunBounds(MData, RunBounds);
         }
         const uint64 MeshletLODBytes = bLODBounds ? sizeof(FMeshletLODBounds) * MData.MeshletLODBounds.Num() : 0u;
-        const uint64 LODBoundsBytes  = MeshletLODBytes + sizeof(FMeshletLODBounds) * RunBounds.Num();
+        Bytes.LODBounds = MeshletLODBytes + sizeof(FMeshletLODBounds) * RunBounds.Num();
 
-        const bool bMissingStaticStream = !bSkinned && (PositionBytes == 0 || RefBytes == 0);
-        if (MeshletBytes == 0 || SphereBytes == 0 || ConeBytes == 0 || VertexBytes == 0 || TriangleBytes == 0 || bMissingStaticStream)
+        const bool bMissingStaticStream = !bSkinned && (Bytes.Positions == 0 || Bytes.VertexRefs == 0);
+        if (Bytes.Meshlets == 0 || Bytes.Spheres == 0 || Bytes.Cones == 0 || Bytes.Vertices == 0 || Bytes.Triangles == 0 || bMissingStaticStream)
         {
             LOG_ERROR("Mesh rebuild failed: {} meshlets with an empty geometry stream "
                       "(meshlets {}, spheres {}, cones {}, vertices {}, positions {}, refs {}, triangles {} bytes). Previous geometry kept.",
-                      MData.Meshlets.Num(), MeshletBytes, SphereBytes, ConeBytes, VertexBytes, PositionBytes, RefBytes, TriangleBytes);
+                      MData.Meshlets.Num(), Bytes.Meshlets, Bytes.Spheres, Bytes.Cones, Bytes.Vertices, Bytes.Positions, Bytes.VertexRefs, Bytes.Triangles);
             return;
         }
 
-        uint64 Cursor = 0;
-        auto Reserve = [&Cursor](uint64 Bytes)
-        {
-            const uint64 Offset = Math::AlignUp(Cursor, (uint64)RHI::kDefaultAlign);
-            Cursor = Offset + Bytes;
-            return Offset;
-        };
-
-        const uint64 MeshletOffset  = Reserve(MeshletBytes);
-        const uint64 SphereOffset   = Reserve(SphereBytes);
-        const uint64 ConeOffset     = Reserve(ConeBytes);
-        const uint64 VertexOffset   = Reserve(VertexBytes);
-        const uint64 PositionOffset = Reserve(PositionBytes);
-        const uint64 RefOffset      = Reserve(RefBytes);
-        const uint64 UV1Offset      = Reserve(UV1Bytes);
-        const uint64 ColorOffset    = Reserve(ColorBytes);
-        const uint64 TriangleOffset = Reserve(TriangleBytes);
-        const uint64 PaletteOffset  = Reserve(PaletteBytes);
-        const uint64 BoneIdxOffset  = Reserve(BoneIdxBytes);
-        const uint64 LODBoundsOffset = Reserve(LODBoundsBytes);
-
-        const RHI::FGPUAllocation Block = RHI::Malloc(Cursor, RHI::kDefaultAlign, RHI::EMemoryType::GPUOnly);
+        const FMeshGeometryLayout Layout = GetGeometryLayout(Bytes);
+        const RHI::FGPUAllocation Block = RHI::Malloc(Layout.Size, RHI::kDefaultAlign, RHI::EMemoryType::GPUOnly);
 
         if (Block.Gpu == 0)
         {
             LOG_ERROR("Mesh rebuild failed: {} KiB GPU allocation for {} meshlets. Previous geometry kept.",
-                      Cursor / 1024, MData.Meshlets.Num());
+                      Layout.Size / 1024, MData.Meshlets.Num());
             return;
         }
 
@@ -676,29 +756,29 @@ namespace Lumina
 
         // A stream the staging ring could not take leaves raw Malloc bytes behind the header, so none may be skipped.
         bool bQueued = true;
-        auto UploadIfPresent = [&Block, &bQueued](const void* Source, uint64 Bytes, uint64 Offset)
+        auto UploadIfPresent = [&Block, &bQueued](const void* Source, uint64 StreamBytes, uint64 Offset)
         {
-            if (Bytes != 0)
+            if (StreamBytes != 0)
             {
-                bQueued &= RHI::UploadBuffer(Block, Source, Bytes, Offset);
+                bQueued &= RHI::UploadBuffer(Block, Source, StreamBytes, Offset);
             }
         };
-        UploadIfPresent(MData.Meshlets.GetData(),          MeshletBytes,  MeshletOffset);
-        UploadIfPresent(MData.MeshletSpheres.GetData(),    SphereBytes,   SphereOffset);
-        UploadIfPresent(MData.MeshletCones.GetData(),      ConeBytes,     ConeOffset);
-        UploadIfPresent(VertSrc,                           VertexBytes,   VertexOffset);
-        UploadIfPresent(MData.MeshletTriangles.GetData(),  TriangleBytes, TriangleOffset);
-        UploadIfPresent(MData.VertexPositions.GetData(),   PositionBytes, PositionOffset);
-        UploadIfPresent(MData.MeshletVertexRefs.GetData(), RefBytes,      RefOffset);
-        UploadIfPresent(MData.VertexUV1s.GetData(),        UV1Bytes,      UV1Offset);
-        UploadIfPresent(MData.VertexColors.GetData(),      ColorBytes,    ColorOffset);
-        UploadIfPresent(MData.MeshletLODBounds.GetData(),  MeshletLODBytes, LODBoundsOffset);
-        UploadIfPresent(RunBounds.GetData(),               LODBoundsBytes - MeshletLODBytes, LODBoundsOffset + MeshletLODBytes);
+        UploadIfPresent(MData.Meshlets.GetData(),          Bytes.Meshlets,   Layout.Meshlets);
+        UploadIfPresent(MData.MeshletSpheres.GetData(),    Bytes.Spheres,    Layout.Spheres);
+        UploadIfPresent(MData.MeshletCones.GetData(),      Bytes.Cones,      Layout.Cones);
+        UploadIfPresent(VertSrc,                           Bytes.Vertices,   Layout.Vertices);
+        UploadIfPresent(MData.MeshletTriangles.GetData(),  Bytes.Triangles,  Layout.Triangles);
+        UploadIfPresent(MData.VertexPositions.GetData(),   Bytes.Positions,  Layout.Positions);
+        UploadIfPresent(MData.MeshletVertexRefs.GetData(), Bytes.VertexRefs, Layout.VertexRefs);
+        UploadIfPresent(MData.VertexUV1s.GetData(),        Bytes.UV1s,       Layout.UV1s);
+        UploadIfPresent(MData.VertexColors.GetData(),      Bytes.Colors,     Layout.Colors);
+        UploadIfPresent(MData.MeshletLODBounds.GetData(),  MeshletLODBytes,  Layout.LODBounds);
+        UploadIfPresent(RunBounds.GetData(),               Bytes.LODBounds - MeshletLODBytes, Layout.LODBounds + MeshletLODBytes);
 
-        if (PaletteBytes != 0 && BoneIdxBytes != 0)
+        if (Bytes.BonePalettes != 0 && Bytes.BoneIndices != 0)
         {
-            UploadIfPresent(MData.MeshletBonePalettes.GetData(), PaletteBytes, PaletteOffset);
-            UploadIfPresent(MData.MeshletBoneIndices.GetData(),  BoneIdxBytes, BoneIdxOffset);
+            UploadIfPresent(MData.MeshletBonePalettes.GetData(), Bytes.BonePalettes, Layout.BonePalettes);
+            UploadIfPresent(MData.MeshletBoneIndices.GetData(),  Bytes.BoneIndices,  Layout.BoneIndices);
         }
 
         if (!bQueued)
@@ -709,39 +789,7 @@ namespace Lumina
             return;
         }
 
-        MB.ReleaseGeometryBuffers();
-
-        MB.GeometryBlock         = Block;
-        MB.VertexStreamBytes     = VertexBytes + PositionBytes + RefBytes + UV1Bytes + ColorBytes;
-        MeshGeometryStats::Add((int64)Block.Size, (int64)MB.VertexStreamBytes);
-        MB.MeshletBuffer         = Block.Gpu + MeshletOffset;
-        MB.MeshletSphereBuffer   = Block.Gpu + SphereOffset;
-        MB.MeshletConeBuffer     = Block.Gpu + ConeOffset;
-        MB.MeshletVertexBuffer   = Block.Gpu + VertexOffset;
-        MB.MeshletPositionBuffer  = PositionBytes != 0 ? Block.Gpu + PositionOffset : 0;
-        MB.MeshletVertexRefBuffer = RefBytes      != 0 ? Block.Gpu + RefOffset      : 0;
-        MB.VertexUV1Buffer        = UV1Bytes      != 0 ? Block.Gpu + UV1Offset      : 0;
-        MB.VertexColorBuffer      = ColorBytes    != 0 ? Block.Gpu + ColorOffset    : 0;
-        MB.MeshletTriangleBuffer  = Block.Gpu + TriangleOffset;
-        MB.MeshletLODBoundsBuffer = LODBoundsBytes != 0 ? Block.Gpu + LODBoundsOffset : 0;
-
-        // Null for a static mesh; SkinVertex reads that as bind pose rather than misreading the indices.
-        MB.MeshletBonePaletteBuffer = (PaletteBytes != 0 && BoneIdxBytes != 0) ? Block.Gpu + PaletteOffset : 0;
-        MB.MeshletBoneIndexBuffer   = (PaletteBytes != 0 && BoneIdxBytes != 0) ? Block.Gpu + BoneIdxOffset : 0;
-        MB.MeshletCount          = (uint32)MData.Meshlets.Num();
-
-        // The header publishes the heap slot, and a failed allocation leaves the sentinel every SDF path gates on.
-        CreateDistanceFieldTexture(Resource);
-        CreateImpostorTextures(Resource);
-
-        if (MB.MeshletHeaderSlot == MeshletHeaderSlab::kNullSlot)
-        {
-            MB.MeshletHeaderSlot = MeshletHeaderSlab::Acquire();
-        }
-        MeshletHeaderSlab::Write(MB.MeshletHeaderSlot, MakeMeshletHeader(Resource));
-
-        // Read after the header write is queued, so it names that write's batch or a later one.
-        MB.UploadBatch = RHI::Upload::BatchForQueuedOps();
+        PublishGeometry(Resource, Block, Bytes, Layout, (uint32)MData.Meshlets.Num());
     }
 
     void MeshBuffers::RefreshTextures(FMeshResource& Resource)
