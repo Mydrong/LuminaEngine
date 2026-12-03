@@ -43,7 +43,8 @@ namespace Lumina::RHI
         }
     }
 
-    bool FGpuBreadcrumbs::Initialize(VkDevice InDevice, VkPhysicalDevice InPhysicalDevice)
+    bool FGpuBreadcrumbs::Initialize(VkDevice InDevice, VkPhysicalDevice InPhysicalDevice,
+                                     const uint32* QueueFamilies, uint32 NumQueueFamilies)
     {
         if (Vulkan::GetApi().CmdWriteBufferMarkerAMD == nullptr)
         {
@@ -57,6 +58,12 @@ namespace Lumina::RHI
         BufferInfo.size        = GBufferBytes;
         BufferInfo.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         BufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (NumQueueFamilies > 1)
+        {
+            BufferInfo.sharingMode           = VK_SHARING_MODE_CONCURRENT;
+            BufferInfo.queueFamilyIndexCount = NumQueueFamilies;
+            BufferInfo.pQueueFamilyIndices   = QueueFamilies;
+        }
 
         if (Vulkan::GetApi().CreateBuffer(InDevice, &BufferInfo, Vulkan::HostAllocator(), &Buffer) != VK_SUCCESS)
         {
