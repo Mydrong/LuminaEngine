@@ -569,8 +569,8 @@ namespace Lumina::RHI
     };
     
 #if defined(TRACY_ENABLE)
-    static tracy::VkCtx* GTracyGPUContexts[3] = {};
-    static tracy::VkCtx* GTracyOwnedContexts[3] = {};
+    static tracy::VkCtx* GTracyGPUContexts[kNumQueueTypes] = {};
+    static tracy::VkCtx* GTracyOwnedContexts[kNumQueueTypes] = {};
 
     // The graphics context, for the paths that are graphics-only by construction (present/collect).
     static tracy::VkCtx*& GTracyGPUContext = GTracyGPUContexts[0];
@@ -745,8 +745,8 @@ namespace Lumina::RHI
         bool                            bHostImageCopy = false;
         bool                            bHostQueryReset = false;
         // Per EQueueType, from the family it resolves to, since a transfer-only family may report no timestamp bits.
-        bool                            bQueueTimestamps[3] = {};
-        bool                            bQueueResetsQueries[3] = {};
+        bool                            bQueueTimestamps[kNumQueueTypes] = {};
+        bool                            bQueueResetsQueries[kNumQueueTypes] = {};
         // A mesh shader may write its viewport index, which lets one draw cover several shadow tiles.
         bool                            bShaderOutputViewportIndex = false;
         bool                            bBufferInt64Atomics = false;
@@ -768,8 +768,8 @@ namespace Lumina::RHI
         // The device's entry points and memory, first and so last to go, since every other member is torn down through them.
         Vulkan::FApi                    Api;
         Vulkan::FDeviceMemoryAllocator  MemoryAllocator;
-        TArray<VkQueue, 3>              Queues;
-        TArray<uint32, 3>               QueueFamilies;
+        TArray<VkQueue, kNumQueueTypes> Queues;
+        TArray<uint32, kNumQueueTypes>  QueueFamilies;
 
         TArray<uint32, 3>               SharedQueueFamilies;
         uint32                          NumSharedQueueFamilies = 0;
@@ -792,9 +792,11 @@ namespace Lumina::RHI
             TVector<VkCommandBuffer> Buffers;
             uint32                   Used = 0;
         };
-        FTransientRing                  TransientRings[3][kFramesInFlight];
+        // Background never drains image inits, the rings' only user.
+        static constexpr uint32         kImageInitQueues = (uint32)EQueueType::Background;
+        FTransientRing                  TransientRings[kImageInitQueues][kFramesInFlight];
         // Apart from the queue locks, so a slot reset does not wait out a present holding the graphics queue.
-        FMutex                          TransientRingMutexes[3];
+        FMutex                          TransientRingMutexes[kImageInitQueues];
         // Published after the reset, so a concurrent submit never records into the ring being reset.
         TAtomic<uint32>                 CurrentRetireSlot{0};
 
@@ -856,9 +858,9 @@ namespace Lumina::RHI
         TSegmentMap<FQueryPool>         QueryPools;
 #endif
 
-        TArray<TVector<FCmdListH>, 3>   FreeCommandLists;
-        
-        TAtomic<uint32>                 OpenCommandLists[3] = {};
+        TArray<TVector<FCmdListH>, kNumQueueTypes> FreeCommandLists;
+
+        TAtomic<uint32>                 OpenCommandLists[kNumQueueTypes] = {};
 
         TVector<FTextureH>              UninitializedTextures;
         // Published under InitMutex, so Submit can skip the lock when no image is waiting.
@@ -886,8 +888,8 @@ namespace Lumina::RHI
         FReleaseWorker                  Release;
 
         FSharedMutex                    MemoryMutex;
-        TArray<FMutex, 3>               QueueMutexes;
-        TArray<uint32, 3>               QueueLockIndex;
+        TArray<FMutex, kNumQueueTypes>  QueueMutexes;
+        TArray<uint32, kNumQueueTypes>  QueueLockIndex;
         FMutex                          CommandPoolMutex;
         FMutex                          InitMutex;
         FMutex                          HeapMutex;
@@ -1025,7 +1027,7 @@ namespace Lumina::RHI
     // Only the owner of a lock index takes it; aliased types would double-lock.
     static void LockAllQueues()
     {
-        for (uint32 i = 0; i < 3; ++i)
+        for (uint32 i = 0; i < kNumQueueTypes; ++i)
         {
             if (GDevice->QueueLockIndex[i] == i)
             {
@@ -1036,7 +1038,7 @@ namespace Lumina::RHI
 
     static void UnlockAllQueues()
     {
-        for (uint32 i = 3; i-- > 0; )
+        for (uint32 i = kNumQueueTypes; i-- > 0; )
         {
             if (GDevice->QueueLockIndex[i] == i)
             {
@@ -2325,7 +2327,7 @@ namespace Lumina::RHI
     // One pool per queue and frame slot, holding the image-init transitions that submit prepends.
     static void CreateTransientCommandPools()
     {
-    for (uint32 QueueIndex = 0; QueueIndex < 3; ++QueueIndex)
+    for (uint32 QueueIndex = 0; QueueIndex < FDeviceImpl::kImageInitQueues; ++QueueIndex)
     {
         VkCommandPoolCreateInfo TransientPoolInfo
         {
@@ -2406,6 +2408,17 @@ namespace Lumina::RHI
         else
         {
             GTracyGPUContexts[(uint32)EQueueType::Compute] = GTracyGPUContexts[(uint32)EQueueType::Graphics];
+        }
+
+        // Left null when it shares graphics, since workers would record into the context the present collects unlocked.
+        const uint32 BackgroundOwner = GDevice->QueueLockIndex[(uint32)EQueueType::Background];
+        if (HasDedicatedQueue(EQueueType::Background))
+        {
+            CreateQueueContext(EQueueType::Background, "Async Background", 16);
+        }
+        else if (BackgroundOwner != (uint32)EQueueType::Graphics)
+        {
+            GTracyGPUContexts[(uint32)EQueueType::Background] = GTracyGPUContexts[BackgroundOwner];
         }
     }
 #endif
@@ -2994,8 +3007,8 @@ namespace Lumina::RHI
         }
     }
 
-    // Aliases compute and transfer onto graphics when the device exposes no dedicated family.
-    static void BindQueues(uint32 GraphicsFamily, uint32 ComputeFamily, uint32 TransferFamily)
+    // Unavailable queues alias the nearest one: compute and transfer onto graphics, background onto compute.
+    static void BindQueues(uint32 GraphicsFamily, uint32 ComputeFamily, uint32 ComputeQueueCount, uint32 TransferFamily)
     {
         VkQueue GraphicsQueue = VK_NULL_HANDLE;
         Vk().GetDeviceQueue(GDevice->Device, GraphicsFamily, 0, &GraphicsQueue);
@@ -3038,11 +3051,24 @@ namespace Lumina::RHI
         GDevice->QueueLockIndex[(uint32)EQueueType::Transfer] = (TransferFamily != Constants::kIndexNoneU32)
             ? (uint32)EQueueType::Transfer : (uint32)EQueueType::Graphics;
 
+        constexpr uint32 BackgroundIndex = (uint32)EQueueType::Background;
+        if (ComputeQueueCount >= 2)
+        {
+            Vk().GetDeviceQueue(GDevice->Device, ComputeFamily, 1, &GDevice->Queues[BackgroundIndex]);
+            GDevice->QueueLockIndex[BackgroundIndex] = BackgroundIndex;
+        }
+        else
+        {
+            GDevice->Queues[BackgroundIndex]         = ComputeQueue;
+            GDevice->QueueLockIndex[BackgroundIndex] = GDevice->QueueLockIndex[(uint32)EQueueType::Compute];
+        }
+        GDevice->QueueFamilies[BackgroundIndex] = ComputeQueueFamily;
+
         uint32 FamilyCount = 0;
         Vk().GetPhysicalDeviceQueueFamilyProperties(GDevice->PhysicsDevice, &FamilyCount, nullptr);
         TVector<VkQueueFamilyProperties> Families(FamilyCount);
         Vk().GetPhysicalDeviceQueueFamilyProperties(GDevice->PhysicsDevice, &FamilyCount, Families.GetData());
-        for (uint32 QueueIndex = 0; QueueIndex < 3; ++QueueIndex)
+        for (uint32 QueueIndex = 0; QueueIndex < kNumQueueTypes; ++QueueIndex)
         {
             const uint32 Family = GDevice->QueueFamilies[QueueIndex];
             const bool bKnown = Family < FamilyCount;
@@ -3062,10 +3088,21 @@ namespace Lumina::RHI
             GDevice->SharedQueueFamilies[GDevice->NumSharedQueueFamilies++] = TransferFamily;
         }
 
-        LOG_DISPLAY("Queue families: graphics {}, compute {}, transfer {}. Async compute {}, async transfer {}.",
+        const char* BackgroundState = "unavailable (aliased to compute)";
+        if (HasDedicatedQueue(EQueueType::Background))
+        {
+            BackgroundState = "available";
+        }
+        else if (!HasDedicatedQueue(EQueueType::Compute))
+        {
+            BackgroundState = "unavailable (aliased to graphics)";
+        }
+        LOG_DISPLAY("Queue families: graphics {}, compute {}, transfer {}. "
+            "Async compute {}, async transfer {}, background {}.",
             GraphicsFamily, ComputeQueueFamily, TransferQueueFamily,
             HasDedicatedQueue(EQueueType::Compute)  ? "available" : "unavailable (aliased to graphics)",
-            HasDedicatedQueue(EQueueType::Transfer) ? "available" : "unavailable (aliased to graphics)");
+            HasDedicatedQueue(EQueueType::Transfer) ? "available" : "unavailable (aliased to graphics)",
+            BackgroundState);
     }
 
     // A streaming image carries VK_IMAGE_USAGE_HOST_TRANSFER_BIT, so the bit must not cost one its VRAM.
@@ -3459,6 +3496,7 @@ namespace Lumina::RHI
         uint32 GraphicsFamily = Constants::kIndexNoneU32;
         uint32 ComputeFamily  = Constants::kIndexNoneU32;
         uint32 TransferFamily = Constants::kIndexNoneU32;
+        uint32 ComputeQueueCount = 0;
         {
             uint32 FamilyCount = 0;
             Vk().GetPhysicalDeviceQueueFamilyProperties(GDevice->PhysicsDevice, &FamilyCount, nullptr);
@@ -3477,6 +3515,7 @@ namespace Lumina::RHI
                 if (i != GraphicsFamily && (Families[i].queueFlags & VK_QUEUE_COMPUTE_BIT))
                 {
                     ComputeFamily = i;
+                    ComputeQueueCount = Families[i].queueCount;
                     break;
                 }
             }
@@ -3500,9 +3539,10 @@ namespace Lumina::RHI
         }
 
         {
-            const float Priority = 1.0f;
+            // The second compute queue is Background, below the frame's compute; drivers treat priority as a hint.
+            const float Priorities[2] = { 1.0f, 0.5f };
             TVector<VkDeviceQueueCreateInfo> QueueInfos;
-            auto AddQueue = [&](uint32 Family)
+            auto AddQueue = [&](uint32 Family, uint32 Count)
             {
                 if (Family == Constants::kIndexNoneU32)
                 {
@@ -3512,13 +3552,13 @@ namespace Lumina::RHI
                 {
                     .sType            = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
                     .queueFamilyIndex = Family,
-                    .queueCount       = 1,
-                    .pQueuePriorities = &Priority,
+                    .queueCount       = Count,
+                    .pQueuePriorities = Priorities,
                 });
             };
-            AddQueue(GraphicsFamily);
-            AddQueue(ComputeFamily);
-            AddQueue(TransferFamily);
+            AddQueue(GraphicsFamily, 1);
+            AddQueue(ComputeFamily, Math::Min(ComputeQueueCount, 2u));
+            AddQueue(TransferFamily, 1);
 
             VkDeviceCreateInfo DeviceInfo
             {
@@ -3550,7 +3590,7 @@ namespace Lumina::RHI
         GDevice->CrashTracker->Initialize(GDevice->Device, GDevice->PhysicsDevice);
 
         // Before the breadcrumbs, whose buffer is shared across the families this fills in.
-        BindQueues(GraphicsFamily, ComputeFamily, TransferFamily);
+        BindQueues(GraphicsFamily, ComputeFamily, ComputeQueueCount, TransferFamily);
 
 #if !defined(LE_SHIPPING)
         // After the device's entry points load, since it needs vkCmdWriteBufferMarkerAMD resolved.
@@ -3609,7 +3649,7 @@ namespace Lumina::RHI
         Vk().DeviceWaitIdle(*GDevice);
 
 #if defined(TRACY_ENABLE)
-        for (uint32 QueueIndex = 0; QueueIndex < 3; ++QueueIndex)
+        for (uint32 QueueIndex = 0; QueueIndex < kNumQueueTypes; ++QueueIndex)
         {
             if (GTracyOwnedContexts[QueueIndex] != nullptr)
             {
@@ -3757,7 +3797,7 @@ namespace Lumina::RHI
     // Called once this slot's timelines are waited, when everything recorded into it is known done.
     void Internal::RetireSlot(uint32 Slot)
     {
-        for (uint32 QueueIndex = 0; QueueIndex < 3; ++QueueIndex)
+        for (uint32 QueueIndex = 0; QueueIndex < FDeviceImpl::kImageInitQueues; ++QueueIndex)
         {
             FScopeLock RingLock(GDevice->TransientRingMutexes[QueueIndex]);
             ResetTransientRing(GDevice->TransientRings[QueueIndex][Slot]);
@@ -5349,6 +5389,11 @@ namespace Lumina::RHI
         return GDevice != nullptr && HasDedicatedQueue(EQueueType::Compute);
     }
 
+    bool SupportsBackgroundQueue()
+    {
+        return GDevice != nullptr && HasDedicatedQueue(EQueueType::Background);
+    }
+
     FPipelineH CreateMeshShaderPipeline(const FShaderSource& Task, const FShaderSource& Mesh, const FShaderSource& Fragment, const FRasterDesc& Desc, TSpan<const FSpecializationConstant> Constants)
     {
         if (GDevice == nullptr)
@@ -6849,7 +6894,8 @@ namespace Lumina::RHI
     {
         LUMINA_PROFILE_SCOPE();
         // Images are EXCLUSIVE and a layout transition is a write, so only the graphics family may claim them.
-        const bool bOwnFamily = Queue == EQueueType::Transfer || (Queue == EQueueType::Compute && HasDedicatedQueue(EQueueType::Compute));
+        const bool bOwnFamily = Queue == EQueueType::Transfer || Queue == EQueueType::Background
+                             || (Queue == EQueueType::Compute && HasDedicatedQueue(EQueueType::Compute));
         if (bOwnFamily || GDevice->PendingImageInits.load(std::memory_order_acquire) == 0)
         {
             return VK_NULL_HANDLE;
@@ -7294,11 +7340,13 @@ namespace Lumina::RHI
             }
 
             #if defined(TRACY_ENABLE)
-            if (Queue != EQueueType::Graphics
+            // By the owner, so an aliased queue collects the context it records into; the caller holds its lock.
+            const uint32 TracyOwner = GDevice->QueueLockIndex[(uint32)Queue];
+            if (TracyOwner != (uint32)EQueueType::Graphics
                 && i + 1 == CommandLists.Num()
-                && GTracyOwnedContexts[(uint32)Queue] != nullptr)
+                && GTracyOwnedContexts[TracyOwner] != nullptr)
             {
-                TracyVkCollect(GTracyOwnedContexts[(uint32)Queue], CommandList.CommandBuffer);
+                TracyVkCollect(GTracyOwnedContexts[TracyOwner], CommandList.CommandBuffer);
             }
             #endif
 
@@ -7332,7 +7380,7 @@ namespace Lumina::RHI
             // Flat and fixed, since a hash map here rehashes and allocates while the queue lock is held.
             struct FSignalHighWater { uint64 Native; uint64 Value; };
             // One table per queue lock, which the caller holds, so the check needs no lock of its own.
-            static FSignalHighWater HighestSignaled[3][16] = {};
+            static FSignalHighWater HighestSignaled[kNumQueueTypes][16] = {};
 
             for (const FSemaphoreInfo& Signal : Signals)
             {
@@ -8082,6 +8130,7 @@ namespace Lumina::RHI
 
     static void CmdQueueOwnershipTransfer(FCmdListH CL, FTextureH Texture, EQueueType From, EQueueType To, bool bRelease)
     {
+        ASSERT(From != EQueueType::Background && To != EQueueType::Background, "Background lists touch buffers only.");
         const uint32 FromFamily = GDevice->QueueFamilies[(uint32)From];
         const uint32 ToFamily   = GDevice->QueueFamilies[(uint32)To];
         const FTexture* Tex     = GDevice->Textures.TryGet(Texture);
@@ -8231,6 +8280,7 @@ namespace Lumina::RHI
     void CmdSetTextureHeap(FCmdListH CL, FTextureHeapH Heap)
     {
         const FCommandList& List = GDevice->CommandLists[CL];
+        ASSERT(List.Queue != EQueueType::Background, "Background outlives the frame slot whose heap copy this binds.");
         const uint32 Copy = GDevice->CurrentRetireSlot.load(std::memory_order_acquire) % kFramesInFlight;
         auto* DescriptorSet = GDevice->TextureHeaps[Heap].DescriptorSets[Copy];
 

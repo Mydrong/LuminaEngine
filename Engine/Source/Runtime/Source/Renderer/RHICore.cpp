@@ -32,7 +32,7 @@ namespace Lumina::RHI
         TAtomic<uint64> Cursor{0};
     };
 
-    static constexpr uint32 kNumQueues = 3;   // EQueueType::Graphics / Transfer / Compute
+    static constexpr uint32 kNumQueues = kNumQueueTypes;
 
     // Kinds rather than a queue each, so one place destroys a GPU resource and one invariant holds.
     struct FRetireItem
@@ -68,6 +68,13 @@ namespace Lumina::RHI
         uint64              PendingTransferWait = 0;
         bool                bQueueTookTransferWait[kNumQueues] = {};
         TVector<FCmdListH>  SlotCommandLists[kFramesInFlight];
+        // Background lists, appended in value order and reset once the Background timeline passes their value.
+        struct FBackgroundCommandList
+        {
+            FCmdListH List;
+            uint64    Value = 0;
+        };
+        TVector<FBackgroundCommandList> BackgroundCommandLists;
         FTransientSlice     Slices[kFramesInFlight];
         uint64              LastTransientDemand = 0;
 
@@ -259,6 +266,7 @@ namespace Lumina::RHI
         {
             Lists.Reset();
         }
+        GCore.BackgroundCommandLists.Reset();
 
         for (FSemaphoreH& Timeline : GCore.QueueTimeline)
         {
@@ -602,6 +610,29 @@ namespace Lumina::RHI
         }
         GCore.SlotCommandLists[Slot].Reset();
 
+        static thread_local TVector<FCmdListH> FinishedBackgroundLists;
+        FinishedBackgroundLists.Reset();
+        {
+            // Read before the lock, so a list appended meanwhile carries a value past it and stays.
+            const uint64 BackgroundSignaled = GetSemaphoreValue(GCore.QueueTimeline[(uint32)EQueueType::Background]);
+            FScopeLock Lock(GCore.SubmitMutex);
+            int32 Write = 0;
+            for (const FCoreState::FBackgroundCommandList& Entry : GCore.BackgroundCommandLists)
+            {
+                if (Entry.Value <= BackgroundSignaled)
+                {
+                    FinishedBackgroundLists.Add(Entry.List);
+                    continue;
+                }
+                GCore.BackgroundCommandLists[Write++] = Entry;
+            }
+            GCore.BackgroundCommandLists.SetNum(Write);
+        }
+        for (FCmdListH CommandList : FinishedBackgroundLists)
+        {
+            ResetCommandList(CommandList);
+        }
+
         // Released after CurrentSlot advances, so they land on the slot gated by the upload's timeline.
         static thread_local TVector<FGPUAllocation> UploadStaging;
         UploadStaging.Reset();
@@ -756,7 +787,9 @@ namespace Lumina::RHI
 
             Value = GCore.QueueCounter[QueueIndex].fetch_add(1, std::memory_order_release) + 1;
 
+            // Background reads no upload targets, and the wait would tie it to the graphics work uploads wait on.
             if (Queue != EQueueType::Transfer
+                && Queue != EQueueType::Background
                 && GCore.PendingTransferWait != 0
                 && !GCore.bQueueTookTransferWait[QueueIndex]
                 && static_cast<size_t>(Waits.Num()) < std::size(WaitStorage))
@@ -773,14 +806,25 @@ namespace Lumina::RHI
                 GCore.bQueueTookTransferWait[QueueIndex] = true;
             }
 
-            // Relaxed, since only BeginFrame writes this and both run on the frame thread.
-            const uint32 Slot = GCore.CurrentSlot.load(std::memory_order_relaxed);
-            GCore.SlotWaitValue[Slot][QueueIndex] = Value;
-            for (FCmdListH CommandList : CommandLists)
+            // Background stays out of the slot, so no frame waits on it.
+            if (Queue == EQueueType::Background)
             {
-                GCore.SlotCommandLists[Slot].Add(CommandList);
+                for (FCmdListH CommandList : CommandLists)
+                {
+                    GCore.BackgroundCommandLists.Emplace(CommandList, Value);
+                }
             }
-            CountSubmitted(CommandLists);
+            else
+            {
+                // Relaxed, since only BeginFrame writes this and both run on the frame thread.
+                const uint32 Slot = GCore.CurrentSlot.load(std::memory_order_relaxed);
+                GCore.SlotWaitValue[Slot][QueueIndex] = Value;
+                for (FCmdListH CommandList : CommandLists)
+                {
+                    GCore.SlotCommandLists[Slot].Add(CommandList);
+                }
+                CountSubmitted(CommandLists);
+            }
 
             // Taken before the ordering lock drops, so values still reach each queue in the order they were handed out.
             Internal::LockQueue(Queue);

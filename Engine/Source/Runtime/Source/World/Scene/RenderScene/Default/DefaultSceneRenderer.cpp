@@ -480,9 +480,10 @@ namespace Lumina
             return CL;
         }
 
+        // Off when Background shares the compute queue, so the frame's compute never queues behind it.
         bool IsAsyncComputeEnabled()
         {
-            return CVarAsyncCompute.GetValue() && RHI::SupportsAsyncCompute();
+            return CVarAsyncCompute.GetValue() && RHI::SupportsBackgroundQueue();
         }
 
         TConsoleVar<bool> CVarAsyncFrameCull(
