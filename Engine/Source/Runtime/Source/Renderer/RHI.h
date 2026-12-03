@@ -118,9 +118,18 @@ namespace Lumina::RHI
         Graphics,
         Transfer,
         Compute,
-        
+        /**
+         * Compute work outside the frame: never waited by a frame slot, so callers poll its timeline.
+         * Its lists touch buffers only (no textures, heap or ownership transfers), never use
+         * AllocTransient/CopyTransient, read no RHI::Upload* target, and own what they read until their
+         * value signals. Shares the compute queue when the family has only one.
+         */
+        Background,
+
         Default = Graphics
     };
+
+    constexpr uint32 kNumQueueTypes = 4;
     
     enum class EStageFlags : uint16
     {
@@ -624,6 +633,8 @@ namespace Lumina::RHI
 
     RUNTIME_API bool           SupportsSwapchainMaintenance1();
     RUNTIME_API bool           SupportsAsyncCompute();
+    // True when Background has its own queue rather than sharing Compute's or Graphics'.
+    RUNTIME_API bool           SupportsBackgroundQueue();
     RUNTIME_API bool           SupportsAsyncTransfer();
 
     RUNTIME_API void        CreateDevice(const FDeviceDesc& Desc = {});

@@ -38,15 +38,21 @@ namespace Lumina::RHITests
 
     RHI_TEST(Device, QueueTimelinesAreDistinct)
     {
-        const RHI::FSemaphoreH Graphics = RHI::GetQueueTimeline(RHI::EQueueType::Graphics);
-        const RHI::FSemaphoreH Transfer = RHI::GetQueueTimeline(RHI::EQueueType::Transfer);
-        const RHI::FSemaphoreH Compute  = RHI::GetQueueTimeline(RHI::EQueueType::Compute);
+        const RHI::FSemaphoreH Graphics   = RHI::GetQueueTimeline(RHI::EQueueType::Graphics);
+        const RHI::FSemaphoreH Transfer   = RHI::GetQueueTimeline(RHI::EQueueType::Transfer);
+        const RHI::FSemaphoreH Compute    = RHI::GetQueueTimeline(RHI::EQueueType::Compute);
+        const RHI::FSemaphoreH Background = RHI::GetQueueTimeline(RHI::EQueueType::Background);
 
         RHI_CHECK(RHI::IsValid(Graphics));
         RHI_CHECK(RHI::IsValid(Transfer));
         RHI_CHECK(RHI::IsValid(Compute));
+        RHI_CHECK(RHI::IsValid(Background));
         RHI_CHECK(Graphics.Handle != Transfer.Handle);
         RHI_CHECK(Graphics.Handle != Compute.Handle);
+        RHI_CHECK(Graphics.Handle != Background.Handle);
+        RHI_CHECK(Transfer.Handle != Compute.Handle);
+        RHI_CHECK(Transfer.Handle != Background.Handle);
+        RHI_CHECK(Compute.Handle  != Background.Handle);
     }
 
     RHI_TEST(Device, FramePumpIsStable)

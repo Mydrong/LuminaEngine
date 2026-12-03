@@ -99,9 +99,10 @@ namespace Lumina
     {
         switch (Queue)
         {
-        case RHI::EQueueType::Graphics: return "Graphics";
-        case RHI::EQueueType::Compute:  return "Async compute";
-        case RHI::EQueueType::Transfer: return "Transfer";
+        case RHI::EQueueType::Graphics:   return "Graphics";
+        case RHI::EQueueType::Compute:    return "Async compute";
+        case RHI::EQueueType::Transfer:   return "Transfer";
+        case RHI::EQueueType::Background: return "Background";
         }
         return "Unknown";
     }
@@ -196,7 +197,9 @@ namespace Lumina
 
     int32 FGPUProfiler::BeginScope(RHI::FCmdListH CL, const char* Name, int32 ParentIndex, int32 Depth)
     {
-        if (!bInitialized.load(std::memory_order_acquire) || Name == nullptr)
+        // Background outlives the slot whose query pool BeginFrame host-resets.
+        if (!bInitialized.load(std::memory_order_acquire) || Name == nullptr
+            || RHI::GetCommandListQueue(CL) == RHI::EQueueType::Background)
         {
             return Constants::kIndexNone;
         }

@@ -49,9 +49,10 @@ namespace
         const RHI::FGPUDeviceInfo Info = RHI::GetDeviceInfo();
         LOG_INFO("Device : {} ({})", Info.Name, Info.bDiscrete ? "discrete" : "integrated");
         LOG_INFO("API    : {}", Info.APIName);
-        LOG_INFO("Queues : async compute {}, async transfer {}",
+        LOG_INFO("Queues : async compute {}, async transfer {}, background {}",
                  RHI::SupportsAsyncCompute() ? "yes" : "no",
-                 RHI::SupportsAsyncTransfer() ? "yes" : "no");
+                 RHI::SupportsAsyncTransfer() ? "yes" : "no",
+                 RHI::SupportsBackgroundQueue() ? "yes" : "no");
     }
 }
 

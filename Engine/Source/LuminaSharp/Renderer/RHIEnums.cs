@@ -8,7 +8,7 @@ public enum EBackend : byte { Vulkan, Metal, DX12, Default = Vulkan }
 
 public enum EMemoryType : byte { CPUWrite, CPURead, GPUOnly, Default = CPUWrite }
 
-public enum EQueueType : byte { Graphics, Transfer, Compute, Default = Graphics }
+public enum EQueueType : byte { Graphics, Transfer, Compute, Background, Default = Graphics }
 
 [Flags]
 public enum EStageFlags : ushort
