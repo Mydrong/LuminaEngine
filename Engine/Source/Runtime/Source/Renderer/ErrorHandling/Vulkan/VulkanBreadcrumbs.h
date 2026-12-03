@@ -17,7 +17,9 @@ namespace Lumina::RHI
         static constexpr uint32 MaxDepth     = 32;
         static constexpr uint32 InvalidIndex = Constants::kIndexNoneU32;
 
-        bool Initialize(VkDevice InDevice, VkPhysicalDevice InPhysicalDevice);
+        // The buffer is shared across QueueFamilies, since every queue writes markers into it.
+        bool Initialize(VkDevice InDevice, VkPhysicalDevice InPhysicalDevice,
+                        const uint32* QueueFamilies, uint32 NumQueueFamilies);
         void Shutdown(VkDevice InDevice);
 
         NODISCARD bool IsEnabled() const { return Mapped != nullptr; }

@@ -3549,11 +3549,15 @@ namespace Lumina::RHI
 
         GDevice->CrashTracker->Initialize(GDevice->Device, GDevice->PhysicsDevice);
 
+        // Before the breadcrumbs, whose buffer is shared across the families this fills in.
+        BindQueues(GraphicsFamily, ComputeFamily, TransferFamily);
+
 #if !defined(LE_SHIPPING)
         // After the device's entry points load, since it needs vkCmdWriteBufferMarkerAMD resolved.
         if (bBufferMarker)
         {
-            GDevice->Breadcrumbs.Initialize(GDevice->Device, GDevice->PhysicsDevice);
+            GDevice->Breadcrumbs.Initialize(GDevice->Device, GDevice->PhysicsDevice,
+                GDevice->SharedQueueFamilies.GetData(), GDevice->NumSharedQueueFamilies);
 
             CrashHandler::AddDiagnosticProvider([]
             {
@@ -3568,8 +3572,6 @@ namespace Lumina::RHI
             LOG_WARN("VK_AMD_buffer_marker not present; a device loss will not report which pass was running.");
         }
 #endif
-
-        BindQueues(GraphicsFamily, ComputeFamily, TransferFamily);
 
         CreateAllocator(bMemoryPriority, bMemoryBudget);
 
