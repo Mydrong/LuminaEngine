@@ -54,7 +54,10 @@ namespace Lumina
         float               Speed = 50.0f;
         // What the camera popup's Reset returns Speed to, and the speed free-mode pan sensitivity is relative to.
         float               DefaultSpeed = 50.0f;
-        void                SetDefaultSpeed(float InSpeed) { Speed = InSpeed; DefaultSpeed = InSpeed; }
+        // Which saved speed in CEditorSessionSettings this camera loads and writes back.
+        bool                bAssetPreviewSpeed = false;
+        // A look only saves the speed if its wheel changed it, so tools sharing a saved speed never overwrite each other.
+        float               SpeedAtLookStart = 0.0f;
         FVector3            Velocity = FVector3(0.0f);
 
         // Degrees on +Z forward; a middle-drag pan moves OrbitTarget and ResetOrbitPan returns it to OrbitAnchor.
@@ -142,6 +145,10 @@ namespace Lumina
         virtual void Deinitialize(const FUpdateContext& UpdateContext);
         virtual void OnInitialize() = 0;
         virtual void OnDeinitialize(const FUpdateContext& UpdateContext) {}
+
+        // Reads this project's saved camera speed, again once a project mounts after the tool opened without one.
+        void LoadCameraSpeed();
+
         virtual void Update(const FUpdateContext& UpdateContext);
         virtual void EndFrame() {}
         void OnScriptsReloaded(const Scripting::FScriptReload& Reload) override {}
@@ -333,6 +340,12 @@ namespace Lumina
         bool                        bShowHierarchyVisualizers = false;
 
     protected:
+
+        // Called from SetupWorldForTool: the camera defaults to a tenth of a scene's speed and keeps its own saved value.
+        void UseAssetPreviewCameraSpeed();
+
+        // Writes CameraState.Speed to this project's session file, for the camera to open at next time.
+        void SaveCameraSpeed() const;
 
         // Ends a look still underway, for paths that remove the camera before TickEditorCamera can see the release.
         void ReleaseEditorLookCapture();

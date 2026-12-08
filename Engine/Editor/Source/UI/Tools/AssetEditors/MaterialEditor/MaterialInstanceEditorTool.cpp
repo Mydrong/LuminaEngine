@@ -50,6 +50,7 @@ namespace Lumina
     void FMaterialInstanceEditorTool::SetupWorldForTool()
     {
         FAssetEditorTool::SetupWorldForTool();
+        UseAssetPreviewCameraSpeed();
         World->GetRenderSettings().bDrawBillboards = false;
 
         DirectionalLightEntity = World->ConstructEntity("Directional Light");

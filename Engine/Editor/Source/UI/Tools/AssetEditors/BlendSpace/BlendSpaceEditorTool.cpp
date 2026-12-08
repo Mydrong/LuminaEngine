@@ -82,7 +82,7 @@ namespace Lumina
         World->EmplaceComponent<SEnvironmentComponent>(LightEntity);
         World->EmplaceComponent<SSkyLightComponent>(LightEntity);
 
-        CameraState.SetDefaultSpeed(5.0f);
+        UseAssetPreviewCameraSpeed();
 
         RefreshPreviewMesh();
     }

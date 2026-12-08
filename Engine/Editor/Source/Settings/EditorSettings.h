@@ -529,7 +529,7 @@ namespace Lumina
         SShortcut ReloadScripts = SShortcut(SKey(EKey::B, true, true));
     };
 
-    // Tool tabs this project had open, written through on every open and close so a crash loses nothing.
+    // This project's open tool tabs and camera speeds, written through on every change so a crash loses nothing.
     REFLECT(MinimalAPI, ConfigFile = "/Config/EditorSession.json", DisplayName = "Session", Category = "Editor")
     class CEditorSessionSettings : public CDeveloperSettings
     {
@@ -550,6 +550,14 @@ namespace Lumina
 
         PROPERTY(Hidden)
         FString ActiveCodeFile;
+
+        // Free camera speed the level, prefab and other scene editors open with.
+        PROPERTY(Hidden)
+        float SceneCameraSpeed = 50.0f;
+
+        // Free camera speed the mesh, animation, physics and other asset previews open with.
+        PROPERTY(Hidden)
+        float AssetPreviewCameraSpeed = 5.0f;
     };
 
     // What the level editor adds to content placed into a world, decided per project.

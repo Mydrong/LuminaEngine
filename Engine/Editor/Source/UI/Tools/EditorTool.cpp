@@ -7,7 +7,9 @@
 #include "Assets/AssetTypes/Mesh/Mesh.h"
 #include "Assets/AssetTypes/Prefabs/Prefab.h"
 #include "Assets/AssetTypes/Prefabs/PrefabComponents.h"
+#include "Config/Config.h"
 #include "Core/Console/ConsoleVariable.h"
+#include "Core/Engine/Engine.h"
 #include "Core/Object/Package/Package.h"
 #include "Core/Object/Package/Thumbnail/PackageThumbnail.h"
 #include "Core/UpdateContext.h"
@@ -261,7 +263,25 @@ namespace Lumina
         RegisterAction({"Redo", "History", "Re-apply the last undone edit",
             FInputChord{ImGuiKey_Y, true}, [this]{ Redo(); }});
 
+        // After SetupWorldForTool, where an asset preview picks its saved speed with UseAssetPreviewCameraSpeed.
+        LoadCameraSpeed();
+
         OnInitialize();
+    }
+
+    void FEditorTool::UseAssetPreviewCameraSpeed()
+    {
+        CameraState.bAssetPreviewSpeed = true;
+        CameraState.DefaultSpeed = 5.0f;
+    }
+
+    void FEditorTool::LoadCameraSpeed()
+    {
+        const CEditorSessionSettings* Settings = GetDefault<CEditorSessionSettings>();
+        const float SavedSpeed = CameraState.bAssetPreviewSpeed ? Settings->AssetPreviewCameraSpeed : Settings->SceneCameraSpeed;
+
+        // Clamped since the session file can be hand-edited.
+        CameraState.Speed = Math::Clamp(SavedSpeed, FEditorCameraState::MinSpeed, FEditorCameraState::MaxSpeed);
     }
 
     void FEditorTool::Deinitialize(const FUpdateContext& UpdateContext)
@@ -2284,6 +2304,7 @@ namespace Lumina
         InputViewport->SetEditorCameraCapturing(true);
         FInputViewportRegistry::Get().ApplyActiveCursorMode();
         SyncImGuiInputFlags();
+        CameraState.SpeedAtLookStart = CameraState.Speed;
     }
 
     void FEditorTool::ReleaseEditorLookCapture()
@@ -2305,6 +2326,26 @@ namespace Lumina
         InputViewport->SetEditorCameraCapturing(false);
         FInputViewportRegistry::Get().ApplyActiveCursorMode();
         SyncImGuiInputFlags();
+
+        // The wheel only steps the speed during a look, so its end saves every notch at once.
+        if (CameraState.Speed != CameraState.SpeedAtLookStart)
+        {
+            SaveCameraSpeed();
+        }
+    }
+
+    void FEditorTool::SaveCameraSpeed() const
+    {
+        // With no project mounted the write would fail and cache an empty session over the project's real one.
+        if (Global::GEngine->GetProjectName().IsEmpty())
+        {
+            return;
+        }
+
+        CEditorSessionSettings* Settings = GetMutableDefault<CEditorSessionSettings>();
+        float& SavedSpeed = CameraState.bAssetPreviewSpeed ? Settings->AssetPreviewCameraSpeed : Settings->SceneCameraSpeed;
+        SavedSpeed = CameraState.Speed;
+        Global::GConfig->SaveSettings(CEditorSessionSettings::StaticClass());
     }
 
     void FEditorTool::DrawWorldGrid()

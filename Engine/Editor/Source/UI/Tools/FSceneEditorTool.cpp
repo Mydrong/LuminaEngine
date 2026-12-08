@@ -3440,10 +3440,16 @@ namespace Lumina
             ImGui::TextUnformatted("Movement Speed");
             ImGui::SliderFloat("##Speed", &CameraState.Speed, FEditorCameraState::MinSpeed, FEditorCameraState::MaxSpeed,
                                "%.1f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+            // Saved on release rather than per dragged frame.
+            if (ImGui::IsItemDeactivatedAfterEdit())
+            {
+                SaveCameraSpeed();
+            }
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##Speed"))
             {
                 CameraState.Speed = CameraState.DefaultSpeed;
+                SaveCameraSpeed();
             }
 
             ImGui::Separator();

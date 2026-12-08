@@ -5591,6 +5591,12 @@ namespace Lumina
         bSessionRestorePending = true;
         RestoredSessionTabs.Reset();
 
+        // A startup project mounts after the level editor opened, so its saved camera speed was unreadable until now.
+        for (FEditorTool* Tool : EditorTools)
+        {
+            Tool->LoadCameraSpeed();
+        }
+
         ContentBrowser->RefreshContentBrowser();
         
         if (!TryOpenEditorStartupMap())
