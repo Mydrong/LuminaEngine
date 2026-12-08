@@ -328,6 +328,9 @@ namespace Lumina
 
     protected:
 
+        // Ends a look still underway, for paths that remove the camera before TickEditorCamera can see the release.
+        void ReleaseEditorLookCapture();
+
         // Play and Simulate run on a transient world that is discarded on stop, so only an editor world is transacted.
         bool CanTransact() const;
 

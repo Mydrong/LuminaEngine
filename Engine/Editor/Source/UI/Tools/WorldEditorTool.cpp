@@ -3398,7 +3398,10 @@ namespace Lumina
             }
             bRestoreGameViewOnPossess = false;
 
-            // Before focus returns, so the game gets back the cursor it had rather than whatever the flycam left.
+            // A possess key pressed mid-look destroys the camera entity, after which TickEditorCamera never ends the capture.
+            ReleaseEditorLookCapture();
+
+            // Before focus returns, so the game gets back the cursor and input mode it had when ejected.
             if (bHasPossessedInputModes && InputViewport)
             {
                 InputViewport->GetContext().SetInputMode(PossessedInputMode);

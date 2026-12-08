@@ -717,6 +717,11 @@ namespace Lumina
             return EMouseMode::Normal;
         }
 
+        if (ActiveViewport->IsEditorCameraCapturing())
+        {
+            return EMouseMode::Captured;
+        }
+
         // Releasing focus shows the cursor without discarding the world's desired mode.
         const CWorld* ActiveWorld = ActiveViewport->GetWorld();
         if (ActiveWorld != nullptr && ActiveWorld->IsGameWorld() && !bGameInputFocused)

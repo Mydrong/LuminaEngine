@@ -39,6 +39,10 @@ namespace Lumina
         RUNTIME_API void  SetNativeWindowHandle(void* InHandle) { NativeWindowHandle = InHandle; }
         RUNTIME_API void* GetNativeWindowHandle() const { return NativeWindowHandle; }
 
+        // Editor camera look, kept apart from the context's mode so it captures over an unfocused game world too.
+        RUNTIME_API void SetEditorCameraCapturing(bool bCapturing) { bEditorCameraCapturing = bCapturing; }
+        RUNTIME_API bool IsEditorCameraCapturing() const { return bEditorCameraCapturing; }
+
         bool RouteEvent(FEvent& Event);
         bool ContainsWindowPoint(int WindowX, int WindowY) const;
 
@@ -55,6 +59,7 @@ namespace Lumina
         TUniquePtr<FInputContext> Context;
         CWorld* World = nullptr;
         void*   NativeWindowHandle = nullptr;
+        bool    bEditorCameraCapturing = false;
     };
 
     // Decides who gets input. The active viewport owns keyboard, gamepad and gameplay reads, and the mouse follows press then hover.

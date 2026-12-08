@@ -275,11 +275,7 @@ namespace Lumina
         ToolWindows.Reset();
 
         // A tool closed mid look would otherwise leave the cursor captured with nothing left to release it.
-        if (CameraState.bWasLooking)
-        {
-            EndEditorLookCapture();
-            CameraState.bWasLooking = false;
-        }
+        ReleaseEditorLookCapture();
 
         if (InputViewport)
         {
@@ -2285,9 +2281,19 @@ namespace Lumina
         {
             return;
         }
-        InputViewport->GetContext().SetMouseMode(EMouseMode::Captured);
+        InputViewport->SetEditorCameraCapturing(true);
         FInputViewportRegistry::Get().ApplyActiveCursorMode();
         SyncImGuiInputFlags();
+    }
+
+    void FEditorTool::ReleaseEditorLookCapture()
+    {
+        if (!CameraState.bWasLooking)
+        {
+            return;
+        }
+        EndEditorLookCapture();
+        CameraState.bWasLooking = false;
     }
 
     void FEditorTool::EndEditorLookCapture()
@@ -2296,7 +2302,7 @@ namespace Lumina
         {
             return;
         }
-        InputViewport->GetContext().SetMouseMode(EMouseMode::Normal);
+        InputViewport->SetEditorCameraCapturing(false);
         FInputViewportRegistry::Get().ApplyActiveCursorMode();
         SyncImGuiInputFlags();
     }
