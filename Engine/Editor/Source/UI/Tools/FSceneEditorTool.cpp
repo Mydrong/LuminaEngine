@@ -3393,15 +3393,13 @@ namespace Lumina
     void FSceneEditorTool::DrawCameraControls(float ButtonSize)
     {
         const ImVec2 BtnSize = ImVec2(ButtonSize, ButtonSize);
-        float Speed = CameraState.Speed;
-
         if (ImGuiX::IconButton(LE_ICON_CAMERA, "##Camera", 0xFFFFFFFF, BtnSize))
         {
             ImGui::OpenPopup("CameraSettings");
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
         {
-            ImGui::SetTooltip("Camera Speed: %.1fx", Speed);
+            ImGui::SetTooltip("Camera Speed: %.1f", CameraState.Speed);
         }
 
         if (ImGui::BeginPopup("CameraSettings", ImGuiWindowFlags_NoMove))
@@ -3438,16 +3436,14 @@ namespace Lumina
             
             ImGui::Separator();
             
+            // The same value the RMB mouse wheel steps, so both reach the same range.
             ImGui::TextUnformatted("Movement Speed");
-            if (ImGui::SliderFloat("##Speed", &Speed, 0.1f, 100.0f, "%.1fx"))
-            {
-                CameraState.Speed = Speed;
-            }
+            ImGui::SliderFloat("##Speed", &CameraState.Speed, FEditorCameraState::MinSpeed, FEditorCameraState::MaxSpeed,
+                               "%.1f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##Speed"))
             {
-                Speed = 1.0f;
-                CameraState.Speed = 1.0f;
+                CameraState.Speed = CameraState.DefaultSpeed;
             }
 
             ImGui::Separator();

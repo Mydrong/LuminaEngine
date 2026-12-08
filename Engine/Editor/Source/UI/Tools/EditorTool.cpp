@@ -61,10 +61,6 @@ namespace Lumina::EditorToolInternal
     TConsoleVar<float> CVarSkeletonJointDist("Editor.Debug.SkeletonJointDist", 20.0f, "Max camera distance (meters) at which joint spheres and axes are drawn.");
     TConsoleVar<float> CVarSkeletonShapeDist("Editor.Debug.SkeletonShapeDist", 75.0f, "Max camera distance (meters) at which bones keep their octahedral shape instead of collapsing to a line.");
 
-    // Range the mouse wheel moves the free camera's speed scale through while RMB is held, shared with its viewport indicator.
-    constexpr float MinSpeedScale = 0.2f;
-    constexpr float MaxSpeedScale = 100.0f;
-
     // Each inversion setting as the sign its mouse axis is scaled by.
     struct FCameraAxisSigns
     {
@@ -809,14 +805,14 @@ namespace Lumina
         ImGui::SetCursorScreenPos(Cursor);
     }
 
-    void FEditorTool::DrawSpeedScaleIndicator(const ImVec2& TopRight, float Width, float Alpha)
+    void FEditorTool::DrawSpeedIndicator(const ImVec2& TopRight, float Width, float Alpha)
     {
         const float UIScale = ImGuiX::GetUIScale();
 
         const ImViewGuizmo::Style& Style = ImViewGuizmo::GetStyle();
         
         // One text line tall: a speedometer icon, then the bar filling the Width.
-        const float RowHeight = SpeedScaleIndicatorHeight();
+        const float RowHeight = SpeedIndicatorHeight();
         const float IconGap   = 4.0f * UIScale;
 
         // Styled like the mesh editor's "Of source" LOD bars: half a text line tall, a faint track and a blue fill sharing its rect.
@@ -829,11 +825,10 @@ namespace Lumina
         const ImVec2 RowMin(TopRight.x - Width, TopRight.y);
         const ImVec2 RowMax(TopRight.x, TopRight.y + RowHeight);
 
-        // Log scaled, since each wheel notch grows the scale faster the higher it is; linear, the default 1.0 would read as empty.
-        const float MinScale = EditorToolInternal::MinSpeedScale;
-        const float MaxScale = EditorToolInternal::MaxSpeedScale;
-        const float Clamped  = Math::Clamp(CameraState.SpeedScale, MinScale, MaxScale);
-        const float Fraction = std::log(Clamped / MinScale) / std::log(MaxScale / MinScale);
+        // Log scaled to match the wheel, whose notches multiply the speed rather than add to it.
+        const float MinSpeed = FEditorCameraState::MinSpeed;
+        const float MaxSpeed = FEditorCameraState::MaxSpeed;
+        const float Fraction = std::log(CameraState.Speed / MinSpeed) / std::log(MaxSpeed / MinSpeed);
 
         ImDrawList* DrawList = ImGui::GetWindowDrawList();
 
@@ -856,13 +851,13 @@ namespace Lumina
 
         if (Alpha > 0.5f && bViewportHovered && ImGui::IsMouseHoveringRect(RowMin, RowMax, false))
         {
-            ImGui::SetTooltip("Speed scale (controlled by mousewheel during RMB)");
+            ImGui::SetTooltip("Camera speed %.1f (mouse wheel while holding RMB)", CameraState.Speed);
         }
     }
 
-    void FEditorTool::DrawSpeedScaleOverlay(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize)
+    void FEditorTool::DrawSpeedOverlay(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize)
     {
-        // Only free mode flies, so only it has a speed scale; shown wherever the view gizmo would be.
+        // Only free mode flies, so only it shows a speed; drawn wherever the view gizmo would be.
         const bool bHasEditorCamera = ShouldDrawViewGizmo() && HasEditorCameraControl()
             && EditorEntity != ECS::NullEntity && World->IsValidEntity(EditorEntity);
         if (!bHasEditorCamera || CameraState.Mode != EEditorCameraMode::Free)
@@ -870,30 +865,30 @@ namespace Lumina
             return;
         }
 
-        // Watching the value rather than the wheel code catches every way the scale can change.
+        // Watching the value rather than the wheel code catches every way the speed can change.
         constexpr double HoldSeconds    = 1.5;
         constexpr float  FadeInSeconds  = 0.1f;
         constexpr float  FadeOutSeconds = 1.0f;
 
         const double Now = ImGui::GetTime();
-        if (LastSeenSpeedScale >= 0.0f && CameraState.SpeedScale != LastSeenSpeedScale)
+        if (LastSeenSpeed >= 0.0f && CameraState.Speed != LastSeenSpeed)
         {
-            LastSpeedScaleChangeTime = Now;
+            LastSpeedChangeTime = Now;
         }
-        LastSeenSpeedScale = CameraState.SpeedScale;
+        LastSeenSpeed = CameraState.Speed;
 
         // Stepped from the current alpha, so a change mid-fade climbs back from there instead of popping.
         const float DeltaTime = ImGui::GetIO().DeltaTime;
-        if (Now - LastSpeedScaleChangeTime < HoldSeconds)
+        if (Now - LastSpeedChangeTime < HoldSeconds)
         {
-            SpeedScaleOverlayAlpha = Math::Min(SpeedScaleOverlayAlpha + DeltaTime / FadeInSeconds, 1.0f);
+            SpeedOverlayAlpha = Math::Min(SpeedOverlayAlpha + DeltaTime / FadeInSeconds, 1.0f);
         }
         else
         {
-            SpeedScaleOverlayAlpha = Math::Max(SpeedScaleOverlayAlpha - DeltaTime / FadeOutSeconds, 0.0f);
+            SpeedOverlayAlpha = Math::Max(SpeedOverlayAlpha - DeltaTime / FadeOutSeconds, 0.0f);
         }
 
-        if (SpeedScaleOverlayAlpha <= 0.0f)
+        if (SpeedOverlayAlpha <= 0.0f)
         {
             return;
         }
@@ -901,7 +896,7 @@ namespace Lumina
         const float UIScale = ImGuiX::GetUIScale();
         const float Width   = 88.0f * UIScale;
         const float Gap     = 8.0f * UIScale;
-        const float RowHeight = SpeedScaleIndicatorHeight();
+        const float RowHeight = SpeedIndicatorHeight();
 
         // Level with the toolbar's middle; with no toolbar in the viewport (asset tools), where its row would be.
         const bool  bHasToolbar = ViewportToolbarBottom > ViewportToolbarTop;
@@ -923,7 +918,7 @@ namespace Lumina
             return;
         }
 
-        DrawSpeedScaleIndicator(ImVec2(Left + Width, CenterY - RowHeight * 0.5f), Width, SpeedScaleOverlayAlpha);
+        DrawSpeedIndicator(ImVec2(Left + Width, CenterY - RowHeight * 0.5f), Width, SpeedOverlayAlpha);
     }
 
     void FEditorTool::DrawViewGizmo(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize)
@@ -1270,7 +1265,7 @@ namespace Lumina
         DrawViewportToolbar(UpdateContext);
 
         // After the toolbar, so it can line up with the row the toolbar just measured.
-        DrawSpeedScaleOverlay(WindowPosition, ViewportSize);
+        DrawSpeedOverlay(WindowPosition, ViewportSize);
 
         // The scene measures its corner text in its own pixels rather than the panel's.
         if (Scene != nullptr && ViewportSize.y > 0.0f)
@@ -2111,13 +2106,15 @@ namespace Lumina
         // Analytic decay; explicit Euler (v -= v*Drag*dt) flips sign below 10 FPS and stutters.
         CameraState.Velocity *= std::exp(-Drag * static_cast<float>(DeltaTime));
 
-        Transform.AddLocation(CameraState.Velocity * static_cast<float>(DeltaTime) * CameraState.SpeedScale);
+        Transform.AddLocation(CameraState.Velocity * static_cast<float>(DeltaTime));
 
         // Signs match the orbit pan so both modes feel the same, scaled to stay sane at any working scale.
         if (Gestures.bPan)
         {
             const EditorToolInternal::FCameraAxisSigns Signs = EditorToolInternal::CameraAxisSigns(Settings);
-            const float PanReference = CameraState.bFreeOrbitPivotValid ? CameraState.FreeOrbitDistance : 10.0f * CameraState.SpeedScale;
+            const float PanReference = CameraState.bFreeOrbitPivotValid
+                ? CameraState.FreeOrbitDistance
+                : 10.0f * CameraState.Speed / CameraState.DefaultSpeed;
             const float PanScale = PanReference * Settings.PanSensitivity;
             const FVector3 PanDelta = (Up * static_cast<float>(Raw.GetMouseDeltaY()) * PanScale * Signs.PanY)
                                     + (Right * static_cast<float>(Raw.GetMouseDeltaX()) * PanScale * Signs.PanX);
@@ -2138,10 +2135,13 @@ namespace Lumina
             // In ortho the wheel is already spoken for as zoom, above.
             if (!CameraState.bOrthographic)
             {
-                // A ratio per notch, so a notch back always undoes a notch forward and the scale can never cross zero.
+                // A ratio per notch, so a notch back always undoes a notch forward and the speed can never cross zero.
                 const float Step = Math::Max(Settings.SpeedScaleStep, 1.01f);
-                CameraState.SpeedScale *= Math::Pow(Step, static_cast<float>(Gestures.WheelDelta));
-                CameraState.SpeedScale = Math::Clamp(CameraState.SpeedScale, EditorToolInternal::MinSpeedScale, EditorToolInternal::MaxSpeedScale);
+                const float OldSpeed = CameraState.Speed;
+                CameraState.Speed = Math::Clamp(OldSpeed * Math::Pow(Step, static_cast<float>(Gestures.WheelDelta)),
+                                                FEditorCameraState::MinSpeed, FEditorCameraState::MaxSpeed);
+                // Rescaled too, so a notch mid-flight takes hold at once instead of ramping through the drag.
+                CameraState.Velocity *= CameraState.Speed / OldSpeed;
             }
         }
     }

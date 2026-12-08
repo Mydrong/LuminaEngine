@@ -792,7 +792,7 @@ namespace Lumina
 
         CSkeletalMesh* SkeletalMesh = Cast<CSkeletalMesh>(Asset.Get());
 
-        CameraState.Speed = 5.0f;
+        CameraState.SetDefaultSpeed(5.0f);
 
         CreatePreviewMeshEntity();
 

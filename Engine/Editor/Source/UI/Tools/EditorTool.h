@@ -47,8 +47,14 @@ namespace Lumina
     struct FEditorCameraState
     {
         EEditorCameraMode   Mode = EEditorCameraMode::Free;
+        // Shared by the RMB mouse wheel, the camera popup's slider and the viewport speed bar.
+        static constexpr float MinSpeed = 0.1f;
+        static constexpr float MaxSpeed = 5000.0f;
+
         float               Speed = 50.0f;
-        float               SpeedScale = 1.0f;
+        // What the camera popup's Reset returns Speed to, and the speed free-mode pan sensitivity is relative to.
+        float               DefaultSpeed = 50.0f;
+        void                SetDefaultSpeed(float InSpeed) { Speed = InSpeed; DefaultSpeed = InSpeed; }
         FVector3            Velocity = FVector3(0.0f);
 
         // Degrees on +Z forward; a middle-drag pan moves OrbitTarget and ResetOrbitPan returns it to OrbitAnchor.
@@ -254,14 +260,14 @@ namespace Lumina
         void DrawViewGizmo(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize);
         void DrawProjectionToggle(const ImVec2& Position, float Radius);
 
-        // A label-free bar showing the free camera's speed scale, Width wide with its top-right corner at TopRight.
-        void DrawSpeedScaleIndicator(const ImVec2& TopRight, float Width, float Alpha = 1.0f);
+        // A label-free bar showing the free camera's speed, Width wide with its top-right corner at TopRight.
+        void DrawSpeedIndicator(const ImVec2& TopRight, float Width, float Alpha = 1.0f);
 
         // One text line for the icons beside the bar.
-        static float SpeedScaleIndicatorHeight() { return ImGui::GetTextLineHeight(); }
+        static float SpeedIndicatorHeight() { return ImGui::GetTextLineHeight(); }
 
-        // Centers the speed scale bar at the top of the viewport, level with the middle of the viewport toolbar.
-        void DrawSpeedScaleOverlay(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize);
+        // Centers the speed bar at the top of the viewport, level with the middle of the viewport toolbar.
+        void DrawSpeedOverlay(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize);
         NODISCARD virtual bool ShouldDrawViewGizmo() const { return true; }
 
         void DrawCameraModeSelector(float ItemWidth = 95.0f);
@@ -428,13 +434,13 @@ namespace Lumina
         bool                                bViewportFullscreen = false;
         // Screen Y where this frame's viewport toolbar ends, which the scene's corner debug text starts below.
         float                               ViewportToolbarBottom = 0.0f;
-        // The same toolbar's top and right edges, so the speed scale bar can line up with its row and stay clear of it.
+        // The same toolbar's top and right edges, so the speed bar can line up with its row and stay clear of it.
         float                               ViewportToolbarTop = 0.0f;
         float                               ViewportToolbarRight = 0.0f;
-        // The speed scale bar shows while the scale changes and fades out once it settles.
-        float                               SpeedScaleOverlayAlpha = 0.0f;
-        float                               LastSeenSpeedScale = -1.0f;
-        double                              LastSpeedScaleChangeTime = -1.0e9;
+        // The speed bar shows while the speed changes and fades out once it settles.
+        float                               SpeedOverlayAlpha = 0.0f;
+        float                               LastSeenSpeed = -1.0f;
+        double                              LastSpeedChangeTime = -1.0e9;
     };
 }
 

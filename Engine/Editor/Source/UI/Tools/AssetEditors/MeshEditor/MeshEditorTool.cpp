@@ -349,7 +349,7 @@ namespace Lumina
         
         CStaticMesh* StaticMesh = Cast<CStaticMesh>(Asset.Get());
 
-        CameraState.Speed = 5.0f;
+        CameraState.SetDefaultSpeed(5.0f);
 
         MeshEntity = World->ConstructEntity("MeshEntity");
         World->EmplaceComponent<SStaticMeshComponent>(MeshEntity).SetStaticMesh(StaticMesh);

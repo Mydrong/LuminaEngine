@@ -374,7 +374,7 @@ namespace Lumina
         World->EmplaceComponent<SEnvironmentComponent>(LightEntity);
         World->EmplaceComponent<SSkyLightComponent>(LightEntity);
 
-        CameraState.Speed = 5.0f;
+        CameraState.SetDefaultSpeed(5.0f);
 
         RefreshForSkeletonChange();
     }

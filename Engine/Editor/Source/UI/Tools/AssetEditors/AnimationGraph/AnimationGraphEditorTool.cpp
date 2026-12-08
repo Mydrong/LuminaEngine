@@ -529,7 +529,7 @@ namespace Lumina
         World->EmplaceComponent<SEnvironmentComponent>(DirectionalLightEntity);
         World->EmplaceComponent<SSkyLightComponent>(DirectionalLightEntity);
 
-        CameraState.Speed = 5.0f;
+        CameraState.SetDefaultSpeed(5.0f);
 
         // SyncPreviewMesh handles both a configured asset and a fresh graph, and re-runs every frame.
         SyncPreviewMesh();

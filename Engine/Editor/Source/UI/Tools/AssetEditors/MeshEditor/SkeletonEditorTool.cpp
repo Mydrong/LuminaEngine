@@ -108,7 +108,7 @@ namespace Lumina
         
         CSkeleton* Skeleton = GetAsset<CSkeleton>();
         
-        CameraState.Speed = 5.0f;
+        CameraState.SetDefaultSpeed(5.0f);
 
         RefreshPreviewMesh();
         if (MeshEntity == ECS::NullEntity)
