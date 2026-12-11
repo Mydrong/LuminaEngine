@@ -5,7 +5,9 @@
 #include "Containers/HashTable.h"
 #include "Containers/Vector.h"
 #include "Containers/String.h"
+#include "Containers/Algorithm.h"
 #include "Core/Math/Math.h"
+#include "Core/Math/Transform.h"
 #include "GUID/GUID.h"
 #include "UI/UIDocumentRef.h"
 #include "Networking/INetworkTransport.h"
@@ -60,6 +62,49 @@ namespace Lumina
         PropertyFence     = 21,// host to client, reliably after spawns, the first property packet that may touch them
         TearOffEntity     = 22,// host to clients, the entity stops being networked and stays as a local copy
         EventMessage      = 23,// either way, a net message raised as an event where it lands
+        LoadSubLevel      = 24,// host to client, stream a level in under the ids the host gave it
+        UnloadSubLevel    = 25,// host to client, stream a level out
+        SubLevelReady     = 26,// client to host, a level finished streaming in
+    };
+
+    // How a client finds the instance a host streams a level under, since only a map entity has the same handle on both.
+    enum class ENetLevelLocator : uint8
+    {
+        MapEntity, // placed in the map, so its handle matches
+        Nested,    // placed in another streamed level, found by that level's base and its level index
+        Spawned,   // placed by the host at runtime, which the client places too
+    };
+
+    // A level streamed into this world, whose networked entities hold the stable ids Base plus their level index.
+    struct FNetSubLevel
+    {
+        ECS::FEntity Instance = ECS::NullEntity;
+        uint32 Base  = 0;
+        uint32 Count = 0;
+
+        // Client, the instance was placed here for the host, so it goes when the level does.
+        bool bSpawnedHere = false;
+
+        // Host, the clients that have the level loaded, the only ones its entities replicate to.
+        THashSet<uint32> ReadyClients;
+
+        // Host, its ids destroyed since it loaded, replayed to each client once that client has it.
+        TVector<uint32> Destroyed;
+
+        // Host, the LoadSubLevel message, the same for every client.
+        TVector<uint8> LoadMessage;
+    };
+
+    // Client, a level the host streamed in whose instance this world cannot find yet, since the level placing it is still loading.
+    struct FNetSubLevelRequest
+    {
+        uint32 Base  = 0;
+        uint32 Count = 0;
+        ENetLevelLocator Locator = ENetLevelLocator::MapEntity;
+        uint32 Entity     = 0; // the map entity's handle, or the outer level's base
+        uint32 LevelIndex = 0;
+        FGuid  Level;
+        FTransform Transform;
     };
 
     // CObject-ref net-index cache, exported once over a reliable stream and replayed to late joiners.
@@ -203,12 +248,23 @@ namespace Lumina
         // Client side, link to the server. Invalid until ConnectToServer succeeds.
         FConnectionHandle             ServerConnection;
 
-        // Server side, connected clients.
+        // Host, every open connection, joined or not.
         int32                         ConnectedClients = 0;
-        TVector<uint32>               ConnectedClientIds;
 
-        // Server side, clients that sent ClientReady, in join order. Gameplay only ever sees these.
+        // Host, clients that finished joining, in join order. Replication and gameplay only ever see these.
         TVector<uint32>               ReadyClientIds;
+
+        // Host, when each connection that has not finished joining arrived, so one that never does is dropped.
+        THashMap<uint32, double>      PendingJoins;
+
+        // Host, the URL options each joined client gave, such as its player name.
+        THashMap<uint32, FString>     ClientOptions;
+
+        // Host, what a client must give as its password option to join, empty for an open session.
+        FString                       SessionPassword;
+
+        // Host, the most clients that may be connected at once.
+        uint32                        MaxClients = 0;
 
         // Host, each client's slot in the deterministic simulation, so a relayed message carries its sender's real slot.
         THashMap<uint32, uint32>      SimPlayerOfConnection;
@@ -340,12 +396,43 @@ namespace Lumina
         TVector<uint64>                  SyncWriteEpochs;
         TVector<ECS::FEntity>            SyncChangeScratch;
 
-        // Map entities exist on every client, while a spawned one only on clients it is relevant to.
+        // Host and client, the streamed levels this world holds, sorted by Base.
+        TVector<FNetSubLevel> SubLevels;
+
+        // Host, the first stable id past the map's own, and the next one free, since a level's ids are never handed out twice in a session.
+        uint32 SubLevelStart    = NetGUID_DynamicStart;
+        uint32 NextSubLevelBase = NetGUID_DynamicStart;
+
+        // Client, levels the host streamed in whose instance is not here yet.
+        TVector<FNetSubLevelRequest> SubLevelRequests;
+
+        FNetSubLevel* FindSubLevelOf(uint32 Guid)
+        {
+            return const_cast<FNetSubLevel*>(static_cast<const FNetWorldState*>(this)->FindSubLevelOf(Guid));
+        }
+
+        const FNetSubLevel* FindSubLevelOf(uint32 Guid) const
+        {
+            const auto It = Algo::UpperBound(SubLevels, Guid, [](uint32 Value, const FNetSubLevel& Level) { return Value < Level.Base; });
+            if (It == SubLevels.begin())
+            {
+                return nullptr;
+            }
+            const FNetSubLevel& Level = *(It - 1);
+            return Guid - Level.Base < Level.Count ? &Level : nullptr;
+        }
+
+        // Map entities exist on every client and a streamed level's on those that loaded it, while a spawned one only on clients it is relevant to.
         bool HoldsEntity(uint32 Connection, uint32 Guid) const
         {
             if (Guid < NetGUID_DynamicStart)
             {
-                return true;
+                if (Guid < SubLevelStart)
+                {
+                    return true;
+                }
+                const FNetSubLevel* Level = FindSubLevelOf(Guid);
+                return Level != nullptr && Level->ReadyClients.Contains(Connection);
             }
             const auto View = ClientViews.Find(Connection);
             return View != nullptr && View->Relevant.Contains(Guid);

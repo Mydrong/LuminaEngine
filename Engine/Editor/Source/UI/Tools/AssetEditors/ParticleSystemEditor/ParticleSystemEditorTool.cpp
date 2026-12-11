@@ -51,7 +51,7 @@ namespace Lumina
     // Built lazily so reflected classes are registered by the time it runs. Add new stock modules here.
 
     FParticleSystemEditorTool::FParticleSystemEditorTool(IEditorToolContext* Context, CObject* InAsset)
-        : FAssetEditorTool(Context, *InAsset->GetName(), InAsset, NewObject<CWorld>())
+        : FAssetEditorTool(Context, *InAsset->GetName(), InAsset, NewObject<CWorld>().Get())
         , ParticleEntity()
         , DirectionalLightEntity()
         , System(Cast<CParticleEmitter>(InAsset) != nullptr ? ParticleOps::WrapEmitter(Cast<CParticleEmitter>(InAsset)) : TStrongObjectPtr<CParticleSystem>(Cast<CParticleSystem>(InAsset)))
@@ -316,7 +316,7 @@ namespace Lumina
 
         if (Emitter->VisibilityRadius > 0.0f)
         {
-            World->GetDebugInterface()->DrawSphere(Origin, Emitter->VisibilityRadius, BoundsColor, {}, {}, {});
+            World->GetDebugInterface()->DrawSphere(Origin, Emitter->VisibilityRadius, BoundsColor);
         }
 
         const CParticleEmitterStack* Stack = GetStackFor(SelectedEmitter);
@@ -338,13 +338,13 @@ namespace Lumina
             {
             case EParticleEmitterShape::Sphere:
             case EParticleEmitterShape::Hemisphere:
-                World->GetDebugInterface()->DrawSphere(Origin, Size.x, ShapeColor, {}, {}, {});
+                World->GetDebugInterface()->DrawSphere(Origin, Size.x, ShapeColor);
                 break;
             case EParticleEmitterShape::Box:
                 World->GetDebugInterface()->DrawBox(Origin, Size, FQuat::Identity(), ShapeColor, {}, {}, {});
                 break;
             case EParticleEmitterShape::Cone:
-                World->GetDebugInterface()->DrawCone(Origin, FVector3(0.0f, 1.0f, 0.0f), Math::Atan2(Size.x, Math::Max(Size.y, 1e-4f)), Size.y, ShapeColor, {}, {}, {});
+                World->GetDebugInterface()->DrawCone(Origin, FVector3(0.0f, 1.0f, 0.0f), Math::Atan2(Size.x, Math::Max(Size.y, 1e-4f)), Size.y, ShapeColor);
                 break;
             case EParticleEmitterShape::Ring:
             case EParticleEmitterShape::Disk:

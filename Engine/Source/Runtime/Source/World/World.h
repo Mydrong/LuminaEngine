@@ -64,27 +64,17 @@ namespace Lumina
     class CEnvironmentSubsystem;
     class CSaveGameSubsystem;
     class CSplineSubsystem;
+    class CSessionSubsystem;
+    class CLevelStreamingSubsystem;
     class CTexture;
     class CTextureRenderTarget;
-    class FImmediateLineRenderer;
-    struct FLineBatcherComponent;
+    class FDebugDrawRenderer;
     struct FResolvedSceneView;
-    struct FTriangleBatcherComponent;
     struct SDefaultWorldSettings;
     struct SDestructibleComponent;
     struct SSceneFolderComponent;
     class CGeometryCollection;
     class CStaticMesh;
-
-    // One debug text line, drained by the render scene each frame; stacked in the corner unless it has a Location.
-    struct FDebugTextLine
-    {
-        FString              Text;
-        FVector4             Color = FVector4(1.0f);
-        TOptional<FVector3>  Location;
-        // Multiplies a located line's distance-scaled size.
-        float                Scale = 1.0f;
-    };
 
     // One system as scheduled in a stage, as the Gameplay Insights tool shows it. Reads and Writes are component type ids.
     struct FSystemScheduleEntry
@@ -179,10 +169,10 @@ namespace Lumina
         void PreLoad() override;
         void PostLoad() override;
         void PreSave() override;
-
         bool IsAsset() const override { return true; }
 
-        static CWorld* DuplicateWorld(CWorld* OwningWorld);
+
+        static TStrongObjectPtr<CWorld> DuplicateWorld(CWorld* OwningWorld);
 
         //~ Lifecycle, from creation through the per-frame stages to teardown.
 
@@ -451,7 +441,7 @@ namespace Lumina
         FUNCTION()
         CEntityScript* AddEntityScript(ECS::FEntity Entity, TSubclassOf<CEntityScript> ScriptClass);
 
-        template<typename T>
+        template<std::derived_from<CEntityScript> T>
         T* AddEntityScript(ECS::FEntity Entity);
 
         // The first script on Entity whose class derives ScriptClass, or null.
@@ -471,64 +461,60 @@ namespace Lumina
 
         //~ Components.
 
-        template<typename T, typename... TArgs>
+        template<ECS::CComponent T, typename... TArgs> requires (ECS::CDataComponent<T> || sizeof...(TArgs) == 0)
         decltype(auto) EmplaceComponent(ECS::FEntity Entity, TArgs&&... Args);
 
-        template<typename T, typename... TArgs>
+        template<ECS::CComponent T, typename... TArgs> requires (ECS::CDataComponent<T> || sizeof...(TArgs) == 0)
         decltype(auto) EmplaceOrReplaceComponent(ECS::FEntity Entity, TArgs&&... Args);
 
-        template<typename T, typename... TArgs>
+        template<ECS::CDataComponent T, typename... TArgs>
         T& GetOrEmplaceComponent(ECS::FEntity Entity, TArgs&&... Args);
 
-        template<typename T, typename TFunc>
+        template<ECS::CDataComponent T, std::invocable<T&> TFunc>
         T& PatchComponent(ECS::FEntity Entity, TFunc&& Func);
 
-        template<typename T> requires (!std::is_empty_v<ECS::TBareComponent<T>>)
+        template<typename T> requires ECS::CDataComponent<ECS::TBareComponent<T>>
         NODISCARD auto& GetComponent(this auto& Self, ECS::FEntity Entity);
 
-        template<typename T>
+        template<typename T> requires ECS::CDataComponent<ECS::TBareComponent<T>>
         NODISCARD auto* TryGetComponent(this auto& Self, ECS::FEntity Entity);
 
-        template<typename... T>
+        template<ECS::CComponent... T>
         NODISCARD bool HasComponent(ECS::FEntity Entity) const;
 
-        template<typename... T>
+        template<ECS::CComponent... T>
         NODISCARD bool HasAnyComponent(ECS::FEntity Entity) const;
 
-        template<typename... T>
+        template<ECS::CComponent... T> requires (sizeof...(T) > 0)
         void RemoveComponent(ECS::FEntity Entity);
 
-        template<typename T>
+        template<ECS::CComponent T>
         void ClearComponents();
 
         // Every storage, for reflection-style passes over all of them.
         NODISCARD auto& ComponentStorages() const { return EntityRegistry.GetActiveStorages(); }
 
-        template<typename T>
+        template<ECS::CComponent T>
         NODISCARD auto& ComponentStorage();
-
-        // A named storage, such as the one per entity tag.
-        template<typename T>
-        NODISCARD auto& NamedStorage(uint32 Id);
 
         //~ Views and component signals.
 
-        template<typename... TGet>
+        template<ECS::CViewTerm... TGet>
         NODISCARD auto View();
 
-        template<typename... TGet, typename... TExcluded>
+        template<ECS::CViewComponent... TGet, ECS::CComponent... TExcluded>
         NODISCARD auto View(ECS::TExclude<TExcluded...> Exclude);
 
         // Keeps CObject's destroy hook visible beside the component signal of the same name.
         using CObject::OnDestroy;
 
-        template<typename T>
+        template<ECS::CComponent T>
         NODISCARD ECS::FComponentSignal& OnConstruct();
 
-        template<typename T>
+        template<ECS::CComponent T>
         NODISCARD ECS::FComponentSignal& OnDestroy();
 
-        template<typename T>
+        template<ECS::CComponent T>
         NODISCARD ECS::FComponentSignal& OnUpdate();
 
         NODISCARD ECS::FComponentSignal& OnEntityConstruct() { return EntityRegistry.OnEntityCreated(); }
@@ -537,34 +523,37 @@ namespace Lumina
 
         //~ Singletons, one per type in the registry context.
 
-        template<typename T, typename... TArgs>
+        template<ECS::CContextValue T, typename... TArgs>
         T& EmplaceSingleton(TArgs&&... Args);
 
-        template<typename T>
+        template<ECS::CContextValue T>
         NODISCARD auto& GetSingleton(this auto& Self);
 
-        template<typename T>
+        template<ECS::CContextValue T>
         T& GetOrEmplaceSingleton();
 
-        template<typename T>
+        template<ECS::CContextValue T>
         NODISCARD auto* TryGetSingleton(this auto& Self);
 
-        template<typename T>
+        template<ECS::CContextValue T>
         NODISCARD bool HasSingleton() const;
 
-        template<typename T>
+        template<ECS::CContextValue T>
         void EraseSingleton();
 
         //~ Registry, deferred commands and events.
 
         NODISCARD auto& GetEntityRegistry(this auto& Self);
+
+        // The entities as authored, which a world loaded as an asset and never started still holds in RegistryPending.
+        NODISCARD ECS::FRegistry& GetAuthoredRegistry() { return EntityRegistry.NumEntities() != 0 ? EntityRegistry : RegistryPending; }
         NODISCARD ECS::FEventQueues& GetEventQueues() { return EventQueues; }
         NODISCARD FExternalEntityChanges& GetExternalEntityChanges() { return ExternalEntityChanges; }
 
         NODISCARD auto& GetCommandBus(this auto& Self);
 
         // Edit takes FRegistry&, and runs now on the main thread or at the next flush from a parallel system or worker.
-        template<typename TFunc>
+        template<std::invocable<ECS::FRegistry&> TFunc>
         void EditStructure(TFunc&& Edit)
         {
             if (ECS::FCommandBus::ShouldDefer())
@@ -626,6 +615,9 @@ namespace Lumina
         FUNCTION()
         void SetSystemEnabled(TSubclassOf<CEntitySystem> System, bool bEnabled);
 
+        // Nonzero while ParallelUpdate scripts run, which sends every managed component lookup through the checked native path.
+        NODISCARD std::atomic<int32>& GetParallelScriptPasses() { return ParallelScriptPasses; }
+
         // Reconfigures the systems whose members learned of new access, then reschedules, at the top of the next update stage. Any thread.
         void RequestSystemRedeclare() { bSystemRedeclareRequested.store(true, std::memory_order_release); }
 
@@ -641,7 +633,7 @@ namespace Lumina
         FUNCTION()
         NODISCARD CWorldSubsystem* GetSubsystem(TSubclassOf<CWorldSubsystem> Class) const { return WorldSubsystems::Find(Subsystems, Class.Get()); }
 
-        template<typename T>
+        template<std::derived_from<CWorldSubsystem> T>
         NODISCARD T* GetSubsystem() const;
 
         NODISCARD const auto& GetSubsystems() const { return Subsystems; }
@@ -650,7 +642,7 @@ namespace Lumina
         FUNCTION()
         CWorldSubsystem* EnsureSubsystem(TSubclassOf<CWorldSubsystem> Class);
 
-        template<typename T>
+        template<std::derived_from<CWorldSubsystem> T>
         T* EnsureSubsystem();
 
         //~ Engine subsystems, the grouped API, read in C# as World.Physics and the like. Never null.
@@ -705,6 +697,12 @@ namespace Lumina
 
         FUNCTION(ScriptProperty)
         CSplineSubsystem* GetSplines();
+
+        FUNCTION(ScriptProperty)
+        CSessionSubsystem* GetSessions();
+
+        FUNCTION(ScriptProperty)
+        CLevelStreamingSubsystem* GetLevelStreaming();
 
         //~ Physics.
 
@@ -772,11 +770,8 @@ namespace Lumina
 
         void DrawBillboard(int32 ResourceID, const FVector3& Location, float Scale);
 
-        // Immediate line sink for large single-frame batches, when the world has a renderer.
-        FImmediateLineRenderer* GetImmediateLines() const;
-
-        // The render scene moves the queued text lines out each frame.
-        void DrainDebugTextLines(TVector<FDebugTextLine>& Out);
+        // Where this frame's debug drawing goes, or null when the world has no renderer or is suspended.
+        FDebugDrawRenderer* GetDebugDraw() const;
 
         //~ Settings and scene folders.
 
@@ -810,9 +805,9 @@ namespace Lumina
         using FEngineSubsystems = TTuple<CPhysicsSubsystem*, CInputSubsystem*, CTweenSubsystem*, CTimerSubsystem*,
             CMessageSubsystem*, CAnimationSubsystem*, CCameraSubsystem*, CNavigationSubsystem*, CPerceptionSubsystem*,
             CSequenceSubsystem*, CNetSubsystem*, CUISubsystem*, CDebugSubsystem*, CSpawnSubsystem*,
-            CEnvironmentSubsystem*, CSaveGameSubsystem*, CSplineSubsystem*>;
+            CEnvironmentSubsystem*, CSaveGameSubsystem*, CSplineSubsystem*, CSessionSubsystem*, CLevelStreamingSubsystem*>;
 
-        template<typename T>
+        template<std::derived_from<CWorldSubsystem> T>
         T* GetCachedSubsystem();
 
         void RefreshEngineSubsystems();
@@ -852,9 +847,6 @@ namespace Lumina
         void OnDecalComponentConstruct(ECS::FRegistry& Registry, ECS::FEntity Entity);
         void OnCSharpScriptComponentDestroyed(ECS::FRegistry& Registry, ECS::FEntity Entity);
         void OnWidgetComponentDestroyed(ECS::FRegistry& Registry, ECS::FEntity Entity);
-
-        // A world serialized before InitializeWorld still holds its entities in RegistryPending.
-        ECS::FRegistry& GetAuthoredRegistry() { return EntityRegistry.NumEntities() != 0 ? EntityRegistry : RegistryPending; }
 
         //~ Entities and the buses that record against them, in construction order.
 
@@ -934,12 +926,10 @@ namespace Lumina
         THashSet<FName>         PendingDisabledSystems;
         bool                    bSystemsDirty = false;
         std::atomic<bool>       bSystemRedeclareRequested{ false };
+        std::atomic<int32>      ParallelScriptPasses{ 0 };
 
         //~ Debug drawing and render target painting.
 
-        FLineBatcherComponent*              LineBatcherComponent;
-        FTriangleBatcherComponent*          TriangleBatcherComponent;
-        TVector<FDebugTextLine>             DebugTextLines;
         TBoundedMPSCQueue<FTexturePaintOp>  RenderTargetPaintQueue;
         TBoundedMPSCQueue<FVirtualTextureStamp> VirtualTextureStampQueue;
 

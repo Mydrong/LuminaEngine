@@ -7,7 +7,7 @@
 #include "Core/Engine/Engine.h"
 #include "Core/Profiler/Profile.h"
 #include "Input/InputViewport.h"
-#include "Renderer/ImmediateLineRenderer.h"
+#include "Renderer/DebugDrawRenderer.h"
 #include "Renderer/RenderManager.h"
 #include "TaskSystem/TaskSystem.h"
 
@@ -100,7 +100,7 @@ namespace Lumina
         Audio::Context().SetVoiceOwner(0);
     }
 
-    void FWorldManager::BeginImmediateLines()
+    void FWorldManager::BeginDebugDraw()
     {
         LUMINA_PROFILE_SCOPE();
 
@@ -115,14 +115,14 @@ namespace Lumina
 
             if (!World->IsTickingThisFrame())
             {
-                if (FImmediateLineRenderer* Lines = World->GetRenderer()->GetImmediateLines())
+                if (FDebugDrawRenderer* Lines = World->GetRenderer()->GetDebugDraw())
                 {
                     Lines->CloseFrame();
                 }
                 continue;
             }
 
-            World->GetRenderer()->BeginImmediateLines();
+            World->GetRenderer()->BeginDebugDraw();
         }
     }
 
@@ -369,13 +369,13 @@ namespace Lumina
             return nullptr;
         }
 
-        CWorld* PIEWorld = CWorld::DuplicateWorld(SourceWorld);
+        TStrongObjectPtr<CWorld> PIEWorld = CWorld::DuplicateWorld(SourceWorld);
         if (PIEWorld == nullptr)
         {
             return nullptr;
         }
 
-        FWorldContext* Ctx = CreateWorldContext(PIEWorld, SessionType, NetMode);
+        FWorldContext* Ctx = CreateWorldContext(PIEWorld.Get(), SessionType, NetMode);
         if (Ctx != nullptr)
         {
             Ctx->bPIE = true;
@@ -388,7 +388,7 @@ namespace Lumina
             }
         }
 
-        return PIEWorld;
+        return PIEWorld.Get();
     }
 
     void FWorldManager::StopPIE(CWorld* PIEWorld)

@@ -1,7 +1,7 @@
 #pragma once
 #include "Includes/SceneGlobals.slang"
 
-// Pulled from a transient ring slice by device address. Matches FSimpleElementVertex in Vertex.h (16 B).
+// Pulled by device address from the debug draw streams. Matches FSimpleElementVertex in Vertex.h (16 B).
 struct FSimpleElementVertex
 {
     float3 Position;
@@ -28,7 +28,7 @@ VSOutput VertexMain(uint VertexID : SV_VulkanVertexID)
 
     VSOutput Output;
 
-    // Pad vertices (FImmediateLineRenderer::MakePadVertex) are infinite, and x > w puts the line wholly outside one clip plane.
+    // Pad vertices (FDebugDrawRenderer::PadElements) are infinite, and x > w puts the line wholly outside one clip plane.
     if (isinf(V.Position.x))
     {
         Output.Position = float4(2.0f, 2.0f, 2.0f, 1.0f);
@@ -36,7 +36,7 @@ VSOutput VertexMain(uint VertexID : SV_VulkanVertexID)
         return Output;
     }
 
-    Output.Position = mul(GetCameraProjection(), mul(GetCameraView(), float4(V.Position, 1.0f)));
+    Output.Position = mul(GetCameraProjection(), mul(GetCameraView(), float4(WorldToRender(V.Position), 1.0f)));
     Output.Color    = UnpackColor(V.Color);
     return Output;
 }

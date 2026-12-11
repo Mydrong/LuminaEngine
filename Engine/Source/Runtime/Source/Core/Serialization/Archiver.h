@@ -9,6 +9,7 @@
 #include "Containers/Vector.h"
 #include "Containers/Name.h"
 #include "Containers/String.h"
+#include "Core/Object/ObjectConcepts.h"
 #include "Core/Object/ObjectHandle.h"
 #include "Core/Serialization/BulkDataRef.h"
 #include "Core/Templates/CanBulkSerialize.h"
@@ -48,6 +49,17 @@ enum class EArchiverFlags : uint8
 namespace Lumina
 {
     class CObject;
+    class FArchive;
+
+    namespace Concept
+    {
+        template<typename T>
+        concept IsArchivable = requires(FArchive& Ar, T& Value) { Ar << Value; };
+
+        // An array of bytes or trivial values goes through as one block, so its elements need no operator of their own.
+        template<typename T>
+        concept IsArchivableElement = sizeof(T) == 1 || TCanBulkSerialize<T>::value || IsArchivable<T>;
+    }
 
     class RUNTIME_API FArchive
     {
@@ -141,9 +153,6 @@ namespace Lumina
 
         // The bundles a property names for the soft references inside it, returning the ones it replaces so nesting restores them.
         virtual FStringView SetSoftReferenceBundles(FStringView Bundles) { return {}; }
-
-        // Offered its resolved path+GUID on write so a fixup archive can retarget a soft ref in place.
-        virtual bool RewriteSoftAssetReference(FString& Path, FGuid& AssetGUID) { return false; }
 
         /** True when WriteBulkData will actually do something. Only the package saver has somewhere to put a
          *  bulk region; every other archive (duplication, transient, network) must keep payloads inline, so
@@ -350,7 +359,7 @@ namespace Lumina
             return *this;
         }
 
-        template<typename ValueType>
+        template<Concept::IsArchivableElement ValueType>
         FArchive& operator << (TVector<ValueType>& Array)
         {
             // A stream that already failed reports garbage sizes forever, so the first report is the one.
@@ -410,7 +419,7 @@ namespace Lumina
             return *this;
         }
         
-        template<typename K, typename V>
+        template<Concept::IsArchivable K, Concept::IsArchivable V>
         FArchive& operator << (TPair<K, V>& Pair)
         {
             *this << Pair.Key;
@@ -419,7 +428,7 @@ namespace Lumina
             return *this;
         }
         
-        template<typename K, typename V>
+        template<Concept::IsArchivable K, Concept::IsArchivable V>
         FArchive& operator<<(THashMap<K, V>& Map)
         {
             uint32 Count = 0;
@@ -459,9 +468,8 @@ namespace Lumina
             return *this;
         }
         
-        template<typename EnumType>
+        template<Concept::IsAnEnum EnumType>
         FORCEINLINE FArchive& operator<<(EnumType& Value)
-        requires (std::is_enum_v<EnumType>)
         {
             using Underlying = std::underlying_type_t<EnumType>;
             Underlying Bits = std::bit_cast<Underlying>(Value);

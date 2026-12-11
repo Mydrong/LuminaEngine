@@ -9,6 +9,7 @@
 #include "ContainerTraits.h"
 #include "ElementOps.h"
 #include "Memory/Construct.h"
+#include "Memory/Swap.h"
 
 namespace Lumina::Containers
 {
@@ -526,7 +527,7 @@ namespace Lumina::Containers
         }
 
         /** Stable compaction in one pass; returns how many elements went away. */
-        template <typename TPredicate>
+        template <std::predicate<T&> TPredicate>
         SizeType RemoveAll(TPredicate&& Predicate)
         {
             SizeType Write = 0;
@@ -548,7 +549,7 @@ namespace Lumina::Containers
             return Removed;
         }
 
-        template <typename TPredicate>
+        template <std::predicate<T&> TPredicate>
         SizeType RemoveAllSwap(TPredicate&& Predicate)
         {
             SizeType Removed = 0;
@@ -602,7 +603,7 @@ namespace Lumina::Containers
             return Constants::kIndexNone;
         }
 
-        template <typename TPredicate>
+        template <std::predicate<const T&> TPredicate>
         NODISCARD SizeType IndexOfByPredicate(TPredicate&& Predicate) const
         {
             for (SizeType Index = 0; Index < ArrayNum; ++Index)
@@ -615,7 +616,7 @@ namespace Lumina::Containers
             return Constants::kIndexNone;
         }
 
-        template <typename TPredicate>
+        template <std::predicate<const T&> TPredicate>
         NODISCARD SizeType FindLastByPredicate(TPredicate&& Predicate) const
         {
             for (SizeType Index = ArrayNum - 1; Index >= 0; --Index)
@@ -638,7 +639,7 @@ namespace Lumina::Containers
             return Index != Constants::kIndexNone ? Self.Elements + Index : nullptr;
         }
 
-        template <typename TPredicate, typename TSelf>
+        template <std::predicate<const T&> TPredicate, typename TSelf>
         NODISCARD auto FindByPredicate(this TSelf&& Self, TPredicate&& Predicate) -> TLikeSelf<TSelf, T>*
         {
             const SizeType Index = Self.IndexOfByPredicate(std::forward<TPredicate>(Predicate));
@@ -648,7 +649,7 @@ namespace Lumina::Containers
         template <typename TKey>
         NODISCARD FORCEINLINE bool Contains(const TKey& Item) const { return Find(Item) != Constants::kIndexNone; }
 
-        template <typename TPredicate>
+        template <std::predicate<const T&> TPredicate>
         NODISCARD FORCEINLINE bool ContainsByPredicate(TPredicate&& Predicate) const { return IndexOfByPredicate(std::forward<TPredicate>(Predicate)) != Constants::kIndexNone; }
 
         void Reserve(SizeType Number)
@@ -791,7 +792,7 @@ namespace Lumina::Containers
             LUMINA_CONTAINER_CHECK(IsValidIndex(FirstIndex) && IsValidIndex(SecondIndex));
             if (FirstIndex != SecondIndex)
             {
-                ElementOps::SwapElements(Elements[FirstIndex], Elements[SecondIndex]);
+                Memory::Swap(Elements[FirstIndex], Elements[SecondIndex]);
             }
         }
 

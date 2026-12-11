@@ -152,6 +152,31 @@ TEST(TextureStreaming, NonPackageArchiveKeepsEveryMipInline)
     }
 }
 
+TEST(TextureStreaming, UnbuiltResourceRoundTripsWithoutOverreading)
+{
+    // A texture created empty describes one mip it does not hold, which the reader used to consume from whatever followed.
+    FTextureResource Source;
+    constexpr uint32 Sentinel = 0xA71A5u;
+
+    TVector<uint8> Bytes;
+    {
+        FMemoryWriter Writer(Bytes, false);
+        Writer << Source;
+        uint32 Trailing = Sentinel;
+        Writer << Trailing;
+    }
+
+    FTextureResource Loaded;
+    FMemoryReader Reader(Bytes);
+    Reader << Loaded;
+    uint32 Trailing = 0;
+    Reader << Trailing;
+
+    EXPECT_FALSE(Reader.HasError());
+    EXPECT_EQ(Loaded.Mips.Num(), 1);
+    EXPECT_EQ(Trailing, Sentinel);
+}
+
 TEST(TextureStreaming, PackageSaveWritesRecoverableBulkMips)
 {
     TestUtil::FScopedTempMount Mount("/StreamTest", "LuminaTextureStreamingTests");
@@ -159,7 +184,7 @@ TEST(TextureStreaming, PackageSaveWritesRecoverableBulkMips)
     CPackage* Package = CPackage::CreatePackage("/StreamTest/BulkTexture");
     ASSERT_NE(Package, nullptr);
 
-    CTexture* Texture = NewObject<CTexture>(Package, "BulkTexture");
+    CTexture* Texture = NewObjectUnowned<CTexture>(Package, "BulkTexture");
     ASSERT_NE(Texture, nullptr);
 
     Texture->TextureResource = MakeUnique<FTextureResource>();
@@ -229,7 +254,7 @@ TEST(TextureStreaming, ReSaveAfterStreamOutPreservesMips)
     CPackage* Package = CPackage::CreatePackage("/StreamTest/ResaveTexture");
     ASSERT_NE(Package, nullptr);
 
-    CTexture* Texture = NewObject<CTexture>(Package, "ResaveTexture");
+    CTexture* Texture = NewObjectUnowned<CTexture>(Package, "ResaveTexture");
     ASSERT_NE(Texture, nullptr);
 
     Texture->TextureResource = MakeUnique<FTextureResource>();
@@ -272,7 +297,7 @@ TEST(TextureStreaming, PendingLoadReadsThroughItsPinnedPackage)
     CPackage* Package = CPackage::CreatePackage("/StreamTest/PinnedTexture");
     ASSERT_NE(Package, nullptr);
 
-    CTexture* Texture = NewObject<CTexture>(Package, "PinnedTexture");
+    CTexture* Texture = NewObjectUnowned<CTexture>(Package, "PinnedTexture");
     ASSERT_NE(Texture, nullptr);
 
     Texture->TextureResource = MakeUnique<FTextureResource>();

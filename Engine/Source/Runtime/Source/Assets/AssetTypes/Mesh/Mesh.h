@@ -157,7 +157,7 @@ namespace Lumina
         // The box the renderer culls against, in the space the mesh is drawn in rather than the one its vertices are stored in.
         virtual SAABB GetCullBounds() const { return BoundingBox; }
 
-        template<typename TCallable>
+        template<std::invocable<const FGeometrySurface&, uint32> TCallable>
         void ForEachSurface(TCallable&& Lambda) const;
 
         PROPERTY(Editable, NoResize, NoReorder, Category = "Materials", DisplayName = "Slots")
@@ -197,7 +197,7 @@ namespace Lumina
         TUniquePtr<FMeshResource> PendingMeshResources;
     };
 
-    template <typename TCallable>
+    template<std::invocable<const FGeometrySurface&, uint32> TCallable>
     void CMesh::ForEachSurface(TCallable&& Lambda) const
     {
         uint32 Count = 0;

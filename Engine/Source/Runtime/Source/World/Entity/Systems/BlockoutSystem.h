@@ -32,14 +32,14 @@ namespace Lumina
         void Configure() override;
         void OnUpdate(const SSystemContext& Context) override;
 
-        /** Immediate rebuild for callers that cannot wait a tick, such as the editor placing a shape. A collider gets the same triangles. */
+        /** Restages the shape's mesh and queues its commit, for callers that cannot wait for this system's next pass. A collider gets the same triangles. */
         static bool Rebuild(SBlockoutComponent& Shape, SDynamicMeshComponent& Mesh, SDynamicMeshColliderComponent* Collider);
 
     private:
 
         // A shape only needs a look when it was written, added or loaded, or when a collider arrived after its build.
-        using FChangedShapes = ECS::TQuery<ECS::Read<SBlockoutComponent>, ECS::Read<SDynamicMeshComponent>, ECS::Changed<SBlockoutComponent>, ECS::Allow<SDisabledTag>>;
-        using FNewColliders  = ECS::TQuery<ECS::Read<SBlockoutComponent>, ECS::Read<SDynamicMeshComponent>, ECS::Added<SDynamicMeshColliderComponent>, ECS::Allow<SDisabledTag>>;
+        using FChangedShapes = ECS::TQuery<ECS::Read<SBlockoutComponent>, ECS::Read<SDynamicMeshComponent>, ECS::Changed<SBlockoutComponent>, ECS::Allow<SInheritedDisabledTag>>;
+        using FNewColliders  = ECS::TQuery<ECS::Read<SBlockoutComponent>, ECS::Read<SDynamicMeshComponent>, ECS::Added<SDynamicMeshColliderComponent>, ECS::Allow<SInheritedDisabledTag>>;
 
         // Fills DirtyScratch, ColliderScratch and MaterialScratch from ChangedShapes and NewColliders, with no rebuild side effects.
         void GatherDirty();
@@ -49,8 +49,8 @@ namespace Lumina
 
         FChangedShapes ChangedShapes;
         FNewColliders  NewColliders;
-        ECS::TQuery<ECS::Write<SBlockoutComponent>, ECS::Write<SDynamicMeshComponent>, ECS::Allow<SDisabledTag>> Builds;
-        ECS::TQuery<ECS::Write<SDynamicMeshColliderComponent>, ECS::Allow<SDisabledTag>> Colliders;
+        ECS::TQuery<ECS::Write<SBlockoutComponent>, ECS::Write<SDynamicMeshComponent>, ECS::Allow<SInheritedDisabledTag>> Builds;
+        ECS::TQuery<ECS::Write<SDynamicMeshColliderComponent>, ECS::Allow<SInheritedDisabledTag>> Colliders;
         TVector<ECS::FEntity> DirtyScratch;
         TVector<ECS::FEntity> ColliderScratch;
         TVector<ECS::FEntity> MaterialScratch;

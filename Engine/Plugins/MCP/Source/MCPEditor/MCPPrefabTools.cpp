@@ -83,7 +83,7 @@ namespace Lumina::MCP
             {
                 return Error;
             }
-            CPrefab* Prefab = SessionOps::CreatePrefabFromSelection(FStringView(In.Folder.IsEmpty() ? FString("/Game/Content") : In.Folder),
+            TStrongObjectPtr<CPrefab> Prefab = SessionOps::CreatePrefabFromSelection(FStringView(In.Folder.IsEmpty() ? FString("/Game/Content") : In.Folder),
                 FStringView(In.Name), Error);
             if (Prefab == nullptr)
             {
@@ -399,7 +399,7 @@ namespace Lumina
 
         // A plain source becomes the prefab's first instance, so a later capture from it still matches the others.
         bool bPlainSource = Instance == nullptr;
-        Registry.GetHierarchy().ForEachDescendant(Root, [&](ECS::FEntity E)
+        ECS::Utils::ForEachOwnedDescendant(Registry, Root, [&](ECS::FEntity E)
         {
             bPlainSource = bPlainSource && !Registry.HasAll<SPrefabInstanceComponent>(E);
         });

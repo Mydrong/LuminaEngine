@@ -625,14 +625,14 @@ namespace Lumina
         }
 
         ResolvedTextures.SetNum(Textures.Num());
-        if (ResolvedTextures[Index] == nullptr && Textures[Index].IsValid())
+        if (ResolvedTextures[Index] == nullptr && !Textures[Index].IsNull())
         {
             ResolvedTextures[Index] = Textures[Index].LoadSynchronous();
             if (ResolvedTextures[Index] == nullptr)
             {
-                const FStringView Path = Textures[Index].GetPath();
+                const FString Path = Textures[Index].GetPath();
                 LOG_WARN("Material '{}': texture slot {} failed to load (path '{}'); slot falls back to the placeholder.",
-                         GetName(), Index, Path.IsEmpty() ? FStringView("<empty>") : Path);
+                         GetName(), Index, Path.IsEmpty() ? FStringView("<empty>") : Path.View());
             }
         }
 
@@ -669,7 +669,7 @@ namespace Lumina
         // Resolved, empty, or failed for good, none of which change by asking again.
         auto IsSettled = [this](uint32 i)
         {
-            return ResolvedTextures[i] != nullptr || !Textures[i].IsValid() || (UnresolvableTextureMask & (1ull << i)) != 0;
+            return ResolvedTextures[i] != nullptr || Textures[i].IsNull() || (UnresolvableTextureMask & (1ull << i)) != 0;
         };
 
         bool bAllSettled = true;
@@ -714,7 +714,7 @@ namespace Lumina
                 continue;
             }
 
-            Textures[i].GetSoftPath().LoadAsync([WeakSelf, i](CObject* Loaded)
+            Textures[i].LoadAsync([WeakSelf, i](CTexture* Texture)
             {
                 CMaterial* Self = WeakSelf.Get();
                 if (Self == nullptr)
@@ -725,7 +725,6 @@ namespace Lumina
                 {
                     FRecursiveScopeLock LoadLock(Self->TextureSlotMutex);
 
-                    CTexture* Texture = Cast<CTexture>(Loaded);
                     if (i < (uint32)Self->ResolvedTextures.Num())
                     {
                         Self->ResolvedTextures[i] = Texture;
@@ -735,9 +734,9 @@ namespace Lumina
                     if (Texture == nullptr)
                     {
                         Self->UnresolvableTextureMask |= (1ull << i);
-                        const FStringView Path = i < (uint32)Self->Textures.Num() ? Self->Textures[i].GetPath() : FStringView();
+                        const FString Path = i < (uint32)Self->Textures.Num() ? Self->Textures[i].GetPath() : FString();
                         LOG_WARN("Material '{}': texture slot {} failed to load (path '{}'); it stays on the placeholder.",
-                                 Self->GetName(), i, Path.IsEmpty() ? FStringView("<empty>") : Path);
+                                 Self->GetName(), i, Path.IsEmpty() ? FStringView("<empty>") : Path.View());
                     }
                 }
 
@@ -1235,6 +1234,7 @@ namespace Lumina
         Flags |= BlendMode == EBlendMode::Additive    ? EMaterialGPUFlags::Additive    : EMaterialGPUFlags::None;
         Flags |= bReceivesDecals                      ? EMaterialGPUFlags::None        : EMaterialGPUFlags::NoDecals;
         Flags |= bExtendedSurface                     ? EMaterialGPUFlags::Extended    : EMaterialGPUFlags::None;
+        Flags |= bKeepAuthoredNormals                 ? EMaterialGPUFlags::AuthoredNormals : EMaterialGPUFlags::None;
 
         // A 3-bit field, so the GBuffer stamps the model at runtime rather than specializing the shader.
         const uint32 ShadingModelBits = ((uint32)ShadingModel & kMaterialShadingModelMask) << kMaterialShadingModelShift;
@@ -1361,8 +1361,7 @@ namespace Lumina
             return nullptr;
         }
 
-        CMaterial* Material = NewObject<CMaterial>(nullptr, Name);
-        Material->AddToRoot();
+        CMaterial* Material = NewRootedObject<CMaterial>(CMaterial::StaticClass(), nullptr, Name);
         Material->BlendMode = InBlendMode;
         Material->bWorldPositionOffsetKnown = true;
         Material->Parameters.Reset();
@@ -1402,18 +1401,21 @@ namespace Lumina
             return;
         }
 
-        CMaterial* Material = NewObject<CMaterial>(nullptr, "DefaultTerrainMaterial");
+        CMaterial* Material = NewRootedObject<CMaterial>(CMaterial::StaticClass(), nullptr, "DefaultTerrainMaterial");
         Material->bWorldPositionOffsetKnown = true;
-        Material->AddToRoot();
         Material->MaterialType = EMaterialType::Terrain;
         GDefaultTerrainMaterial = Material;
 
-        // A four-layer weighted albedo through the shared TerrainData.slang blend, so unpainted terrain reads as distinct regions.
+        // A weighted albedo per layer through the shared TerrainData.slang blend, so painted terrain reads as distinct regions.
         FString PixelInputs;
-        PixelInputs += "\tfloat3 _TerrainAlbedo = BlendTerrainLayers4(float3(0.45, 0.40, 0.30),\n";
+        PixelInputs += "\tfloat3 _TerrainAlbedo = BlendTerrainLayers8(float3(0.45, 0.40, 0.30),\n";
         PixelInputs += "\t                                           float3(0.25, 0.45, 0.15),\n";
         PixelInputs += "\t                                           float3(0.55, 0.55, 0.55),\n";
-        PixelInputs += "\t                                           float3(0.85, 0.80, 0.60), HeightUV);\n";
+        PixelInputs += "\t                                           float3(0.85, 0.80, 0.60),\n";
+        PixelInputs += "\t                                           float3(0.30, 0.22, 0.16),\n";
+        PixelInputs += "\t                                           float3(0.60, 0.35, 0.25),\n";
+        PixelInputs += "\t                                           float3(0.20, 0.30, 0.22),\n";
+        PixelInputs += "\t                                           float3(0.92, 0.93, 0.95), HeightUV);\n";
         PixelInputs += MakeSurfaceInputs("_TerrainAlbedo", 0.9f);
 
         const FString NoOffset = "Material.WorldPositionOffset = float3(0.0);\n";

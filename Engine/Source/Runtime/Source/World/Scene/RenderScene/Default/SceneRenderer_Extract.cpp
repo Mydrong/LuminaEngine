@@ -96,6 +96,7 @@ namespace Lumina
         Frame.CachedWorldDeltaTime = (float)World->GetWorldDeltaTime();
         Frame.ViewVolume           = ViewVolume;
         Frame.ViewLayers           = Layers;
+        FollowRenderOrigin(Frame);
 
         PreparePostProcess(Frame, PostProcess);
         PreparePrimaryGlobals(Frame, ViewVolume, Layers);
@@ -147,7 +148,7 @@ namespace Lumina
 
         for (FFrameData::FCaptureViewData& Capture : Frame.Views.CaptureViews)
         {
-            AimGlobalsAtView(Capture.SceneGlobalData, Frame.SceneGlobalData, Capture.ViewVolume, SceneViews[Capture.SceneViewIndex].Size);
+            AimGlobalsAtView(Capture.SceneGlobalData, Frame.SceneGlobalData, Frame.Origin.ToRender(Capture.ViewVolume), SceneViews[Capture.SceneViewIndex].Size);
         }
 
         if (Frame.ReflectionProbes.BakingProbe >= 0)
@@ -156,16 +157,14 @@ namespace Lumina
             for (int32 Face = 0; Face < 6; ++Face)
             {
                 AimGlobalsAtView(Frame.ReflectionProbes.FaceGlobals[Face], Frame.SceneGlobalData,
-                                 Frame.ReflectionProbes.FaceVolumes[Face], FUIntVector2(FaceSize, FaceSize));
+                                 Frame.Origin.ToRender(Frame.ReflectionProbes.FaceVolumes[Face]), FUIntVector2(FaceSize, FaceSize));
             }
         }
 
         Frame.Lighting.AtlasTiles = ShadowAtlas.GetAllocatedTiles();
 
-        for (uint32 Channel = 0; Channel < FImmediateLineRenderer::NumChannels; ++Channel)
-        {
-            Frame.Primitives.ImmediateLines[Channel] = ImmediateLines.Snapshot((FImmediateLineRenderer::EChannel)Channel);
-        }
+        DebugDraw.Snapshot(Frame.SceneGlobalData.DeltaTime, Frame.Primitives.DebugDraw);
+        ExtractDebugText(Frame);
 
         // After every task, since it also expires escaped pointers; sound because no world simulates while extract runs, so no write lands between the epoch reads and here.
         World->GetEntityRegistry().AdvanceChangeTick();
@@ -175,6 +174,38 @@ namespace Lumina
         SceneViews[0].PrevViewProjection = SceneViews[0].PendingViewProjection;
 
         ExtractFrame = nullptr;
+    }
+
+    void FDefaultSceneRenderer::FollowRenderOrigin(FFrameData& Frame)
+    {
+        const CRendererSettings* Settings = GetDefault<CRendererSettings>();
+        const FVector3 Before = RenderOrigin.Value;
+        if (Settings == nullptr || Settings->bCameraRelativeRendering)
+        {
+            RenderOrigin.Follow(Frame.ViewVolume.GetViewPosition());
+        }
+        else
+        {
+            RenderOrigin.Value = FVector3(0.0f);
+        }
+
+        Frame.Origin      = RenderOrigin;
+        Frame.OriginShift = Before - RenderOrigin.Value;
+        Frame.RenderView  = RenderOrigin.ToRender(Frame.ViewVolume);
+        if (Frame.OriginShift == FVector3(0.0f))
+        {
+            return;
+        }
+
+        // What each view kept from last frame is still in the old origin's space.
+        const FMatrix4 FromNewOrigin = Math::Translate(FMatrix4(1.0f), -Frame.OriginShift);
+        for (FSceneView& View : SceneViews)
+        {
+            View.PrevViewProjection = View.PrevViewProjection * FromNewOrigin;
+            View.ScreenSpaceGIHistoryViewProjection = View.ScreenSpaceGIHistoryViewProjection * FromNewOrigin;
+        }
+        // A frozen cull would test this frame's instances in the old space, so it is taken again here.
+        FrozenCull.bValid = false;
     }
 
     void FDefaultSceneRenderer::PreparePostProcess(FFrameData& Frame, const SPostProcessSettings* PostProcess)
@@ -221,14 +252,16 @@ namespace Lumina
         const FUIntVector2 PrimarySize = SceneViews[0].Size;
 
         FSceneGlobalData& SceneGlobalData = Frame.SceneGlobalData;
-        SceneGlobalData.CameraData.Location             = FVector4(ViewVolume.GetViewPosition(), 1.0f);
-        SceneGlobalData.CameraData.Up                   = FVector4(ViewVolume.GetUpVector(), 1.0f);
-        SceneGlobalData.CameraData.Right                = FVector4(ViewVolume.GetRightVector(), 1.0f);
-        SceneGlobalData.CameraData.Forward              = FVector4(ViewVolume.GetForwardVector(), 1.0f);
-        SceneGlobalData.CameraData.View                 = ViewVolume.GetViewMatrix();
-        SceneGlobalData.CameraData.InverseView          = ViewVolume.GetInverseViewMatrix();
-        SceneGlobalData.CameraData.Projection           = ViewVolume.GetProjectionMatrix();
-        SceneGlobalData.CameraData.InverseProjection    = ViewVolume.GetInverseProjectionMatrix();
+        const FViewVolume& RenderView = Frame.RenderView;
+        SceneGlobalData.RenderOrigin                    = FVector4(Frame.Origin.Value, 0.0f);
+        SceneGlobalData.CameraData.Location             = FVector4(RenderView.GetViewPosition(), 1.0f);
+        SceneGlobalData.CameraData.Up                   = FVector4(RenderView.GetUpVector(), 1.0f);
+        SceneGlobalData.CameraData.Right                = FVector4(RenderView.GetRightVector(), 1.0f);
+        SceneGlobalData.CameraData.Forward              = FVector4(RenderView.GetForwardVector(), 1.0f);
+        SceneGlobalData.CameraData.View                 = RenderView.GetViewMatrix();
+        SceneGlobalData.CameraData.InverseView          = RenderView.GetInverseViewMatrix();
+        SceneGlobalData.CameraData.Projection           = RenderView.GetProjectionMatrix();
+        SceneGlobalData.CameraData.InverseProjection    = RenderView.GetInverseProjectionMatrix();
 
         const CRendererSettings* RenderSettings = GetDefault<CRendererSettings>();
         {
@@ -290,7 +323,7 @@ namespace Lumina
         SceneGlobalData.ParallaxSettings.LODBias           = 0.0f;
         SceneGlobalData.ParallaxSettings.ShadowSampleScale = 1.0f;
         Frame.CameraFrustum                             = ViewVolume.GetFrustum();
-        SceneGlobalData.CullData.Frustum                = AsGPU(Frame.CameraFrustum);
+        SceneGlobalData.CullData.Frustum                = AsGPU(RenderView.GetFrustum());
         SceneGlobalData.CullData.ShadowFrustum          = SceneGlobalData.CullData.Frustum; // Rebuilt after directional light is processed.
         SceneGlobalData.CullData.bHasDirectional        = 0u;
         SceneGlobalData.CullData.bFrustumCull           = FrameSettings.bFrustumCull;
@@ -317,7 +350,7 @@ namespace Lumina
         // Built here because the skinned gather picks against it on workers before the cull views exist.
         Frame.Views.CameraLODView                       = MakeCameraLODView(ViewVolume, (float)DisplaySize.y);
         Frame.Views.CameraLODView.LODErrorScale        /= DrawPressureLODDivisor.load(std::memory_order_relaxed);
-        SceneGlobalData.CullData.CameraLODOriginAndFlags = Frame.Views.CameraLODView.ViewOriginAndFlags;
+        SceneGlobalData.CullData.CameraLODOriginAndFlags = FVector4(RenderView.GetViewPosition(), Frame.Views.CameraLODView.ViewOriginAndFlags.w);
         SceneGlobalData.CullData.CameraLODErrorScale     = FrameSettings.bUseLODs ? Frame.Views.CameraLODView.LODErrorScale : 0.0f;
         SceneGlobalData.CullData.DebugMode              = (uint32)FrameSettings.Flags;
         #if !defined(LE_SHIPPING)
@@ -372,8 +405,6 @@ namespace Lumina
         PrepareRetainedScene(Registry);
         LaunchExtracts(Registry, Frame);
 
-        ExtractDebugText(Frame);
-
         {
             LUMINA_PROFILE_SECTION_COLORED("Wait Extracts", tracy::Color::Crimson);
             ExtractLatch.Wait();
@@ -413,8 +444,6 @@ namespace Lumina
         ScheduleLightExtract(Registry);
         ScheduleSkinnedGather(Registry);
         ScheduleBillboardExtract(Registry, Frame);
-
-        ScheduleLineBatching(Registry);
 
         #if USING(WITH_EDITOR)
         const FEditorGridRequest* Grid = Registry.Ctx().Find<FEditorGridRequest>();
@@ -488,7 +517,7 @@ namespace Lumina
         {
             const FVector3 SunDir = Math::Normalize(Frame.Lighting.LightData.SunDirection);
             constexpr float ShadowSweepDistance = 2000.0f;
-            SceneGlobalData.CullData.ShadowFrustum   = AsGPU(Frame.CameraFrustum.Extruded(SunDir, ShadowSweepDistance));
+            SceneGlobalData.CullData.ShadowFrustum   = AsGPU(Frame.RenderView.GetFrustum().Extruded(SunDir, ShadowSweepDistance));
             SceneGlobalData.CullData.bHasDirectional = 1u;
         }
         else
@@ -499,9 +528,9 @@ namespace Lumina
 
         UpdateSunShadowCache(Frame);
         UpdateWorldDistanceField(Frame);
-        BuildCullViews(Frame.ViewVolume);
+        BuildCullViews(Frame.RenderView);
 
-        // Last extract write, and on this thread, because Extract snapshots ImmediateLines a few lines later.
+        // Last extract write, and on this thread, because Extract snapshots the debug draw a few lines later.
         ApplyCullFreeze(Frame);
     }
 
@@ -576,34 +605,6 @@ namespace Lumina
         if (CFont* DefaultFont = CFontManager::Get().GetDefaultFont())
         {
             DefaultFont->GetAtlasResourceID();
-        }
-    }
-
-    void FDefaultSceneRenderer::ScheduleLineBatching(ECS::FRegistry& Registry)
-    {
-        LUMINA_PROFILE_SCOPE();
-        auto LineBatcherView = Registry.View<FLineBatcherComponent>();
-
-        FLineBatcherComponent* LineBatcher = nullptr;
-        LineBatcherView.ForEach([&](FLineBatcherComponent& Batcher)
-        {
-            if (LineBatcher == nullptr)
-            {
-                LineBatcher = &Batcher;
-            }
-        });
-        const uint32 LineChunkCount = (LineBatcher != nullptr) ? PrepareBatchedLines(*LineBatcher) : 0u;
-
-        if (LineChunkCount > 0)
-        {
-            Jobs::Spawn(Jobs::EJobPriority::Normal, ExtractLatch, [this, LineBatcher, LineChunkCount]() -> Jobs::TTask<void>
-            {
-                co_await Jobs::Call(Jobs::ForEach(LineChunkCount, [this](const Jobs::FRange& Range)
-                {
-                    BatchLineChunks(Range);
-                }, 1));
-                FinalizeBatchedLines(*LineBatcher);
-            });
         }
     }
 
@@ -686,7 +687,7 @@ namespace Lumina
                                 (i & 4) ? 1.0f :  0.0f,
                                 1.0f);
             const FVector4 WorldH = InvViewProj * Clip;
-            Corner[i] = FVector3(WorldH.x, WorldH.y, WorldH.z) / Math::Max(WorldH.w, 1e-6f);
+            Corner[i] = Frame.Origin.ToWorld(FVector3(WorldH.x, WorldH.y, WorldH.z) / Math::Max(WorldH.w, 1e-6f));
         }
 
         static constexpr int32 kEdges[12][2] =
@@ -699,7 +700,7 @@ namespace Lumina
         const FVector4 Color(1.0f, 0.55f, 0.1f, 1.0f);
         for (const auto& E : kEdges)
         {
-            ImmediateLines.Line(Corner[E[0]], Corner[E[1]], Color, FImmediateLineRenderer::XRay);
+            DebugDraw.Line(Corner[E[0]], Corner[E[1]], Color, FDebugDrawRenderer::XRay);
         }
     }
 
@@ -858,7 +859,7 @@ namespace Lumina
                 if (ShadowData.Shadow[Face].ShadowMapIndex != Constants::kIndexNone)
                 {
                     const float FaceTexels = ShadowData.Shadow[Face].AtlasUVScale.y * ShadowAtlasTexels;
-                    PushView(ShadowData.ViewProjection[Face], Light.Position, FaceFlags,
+                    PushView(ShadowData.ViewProjection[Face], Frame.Origin.ToRender(Light.Position), FaceFlags,
                              MakeLODErrorScale(ShadowData.ViewProjection[Face], FaceTexels, ShadowTolerance));
                 }
             }
@@ -881,24 +882,25 @@ namespace Lumina
 
             SpotShadowCullViewBases.Add((uint32)CullViews.Num());
             const float SpotTexels = ShadowData.Shadow[0].AtlasUVScale.y * ShadowAtlasTexels;
-            PushView(ShadowData.ViewProjection[0], Light.Position, SpotFlags,
+            PushView(ShadowData.ViewProjection[0], Frame.Origin.ToRender(Light.Position), SpotFlags,
                      MakeLODErrorScale(ShadowData.ViewProjection[0], SpotTexels, ShadowTolerance));
         }
 
         for (FFrameData::FCaptureViewData& Capture : Frame.Views.CaptureViews)
         {
             PushLayers = Capture.LayerMask & OtherViewLayers;
-            const FMatrix4 CaptureVP = Capture.ViewVolume.GetProjectionMatrix() * Capture.ViewVolume.GetViewMatrix();
+            const FViewVolume CaptureView = Frame.Origin.ToRender(Capture.ViewVolume);
+            const FMatrix4 CaptureVP = CaptureView.GetProjectionMatrix() * CaptureView.GetViewMatrix();
             const uint32 CaptureFlags = ECullViewFlags::Frustum | ConeFlag
-                                      | (Capture.ViewVolume.IsOrthographic() ? (uint32)ECullViewFlags::OrthographicLOD : 0u);
+                                      | (CaptureView.IsOrthographic() ? (uint32)ECullViewFlags::OrthographicLOD : 0u);
             // The capture's globals are aimed after this runs, so its size comes from the view itself.
             const float  CaptureHeight = (float)SceneViews[Capture.SceneViewIndex].Size.y;
-            Capture.CameraViewIndex = PushView(CaptureVP, Capture.ViewVolume.GetViewPosition(), CaptureFlags,
+            Capture.CameraViewIndex = PushView(CaptureVP, CaptureView.GetViewPosition(), CaptureFlags,
                                                MakeLODErrorScale(CaptureVP, CaptureHeight, CameraTolerance));
             CullViews[(int32)Capture.CameraViewIndex].CaptureInclude = Capture.CaptureInclude;
             CullViews[(int32)Capture.CameraViewIndex].CaptureExclude = Capture.CaptureExclude;
             CullViews[(int32)Capture.CameraViewIndex].bCaptureView   = 1u;
-            CullViews[(int32)Capture.CameraViewIndex].FrustumPlanes[FFrustum::BACK] = MakeFarPlane(Capture.ViewVolume);
+            CullViews[(int32)Capture.CameraViewIndex].FrustumPlanes[FFrustum::BACK] = MakeFarPlane(CaptureView);
         }
         PushLayers = OtherViewLayers;
 
@@ -935,318 +937,12 @@ namespace Lumina
             const uint32 FaceFlags = ECullViewFlags::Frustum | ConeFlag;
             for (int32 Face = 0; Face < 6; ++Face)
             {
-                const FViewVolume& Volume = Frame.ReflectionProbes.FaceVolumes[Face];
+                const FViewVolume Volume = Frame.Origin.ToRender(Frame.ReflectionProbes.FaceVolumes[Face]);
                 const FMatrix4 FaceVP = Volume.GetProjectionMatrix() * Volume.GetViewMatrix();
                 Frame.ReflectionProbes.FaceCullViews[Face] = PushView(FaceVP, Volume.GetViewPosition(), FaceFlags,
                     MakeLODErrorScale(FaceVP, (float)Frame.ReflectionProbes.BakeFaceSize, CameraTolerance));
             }
         }
-    }
-
-    uint32 FDefaultSceneRenderer::PrepareBatchedLines(FLineBatcherComponent& Batcher)
-    {
-        using FLineInstance = FLineBatcherComponent::FLineInstance;
-        constexpr uint32 kMaxBuckets = FLineBatchScratch::kMaxBuckets;
-        constexpr uint32 kChunkLines = 4096;
-
-        LineChunkScratch.Reset();
-        uint32 LineCount = 0;
-        auto AddSource = [&](const FLineInstance* Data, uint32 Num)
-        {
-            for (uint32 Off = 0; Off < Num; Off += kChunkLines)
-            {
-                LineChunkScratch.Emplace(Data + Off, Math::Min(kChunkLines, Num - Off));
-            }
-            LineCount += Num;
-        };
-
-        if (!Batcher.Lines.IsEmpty())
-        {
-            AddSource(Batcher.Lines.GetData(), (uint32)Batcher.Lines.Num());
-        }
-        for (TVector<FLineInstance>& Buffer : Batcher.ThreadBuffers)
-        {
-            if (!Buffer.IsEmpty())
-            {
-                AddSource(Buffer.GetData(), (uint32)Buffer.Num());
-            }
-        }
-
-        if (LineCount == 0)
-        {
-            return 0;
-        }
-
-        const uint32 NumThreads = Jobs::GetNumThreadSlots();
-        if (static_cast<uint32>(LineBatchScratch.Num()) < NumThreads)
-        {
-            LineBatchScratch.SetNum(NumThreads);
-        }
-        for (uint32 t = 0; t < NumThreads; ++t)
-        {
-            FLineBatchScratch& S = LineBatchScratch[t];
-            S.NumBuckets = 0;
-            S.Survivors.Reset();
-            for (uint32 b = 0; b < kMaxBuckets; ++b)
-            {
-                S.BucketVerts[b].Reset();
-            }
-        }
-
-        return (uint32)LineChunkScratch.Num();
-    }
-
-    void FDefaultSceneRenderer::BatchLineChunks(const Jobs::FRange& Range)
-    {
-        LUMINA_PROFILE_SECTION("Batch Lines");
-
-        using FLineInstance = FLineBatcherComponent::FLineInstance;
-        constexpr uint32 kMaxBuckets = FLineBatchScratch::kMaxBuckets;
-
-        const float     Dt      = ExtractFrame->SceneGlobalData.DeltaTime;
-        const FFrustum& Frustum = ExtractFrame->CameraFrustum;
-        FLineBatchScratch&     S      = LineBatchScratch[Range.Thread];
-        const FLineChunk* const Chunks = LineChunkScratch.GetData();
-
-        for (uint32 c = Range.Start; c < Range.End; ++c)
-        {
-            const FLineChunk& Chunk = Chunks[c];
-            for (uint32 i = 0; i < Chunk.Count; ++i)
-            {
-                FLineInstance Line = Chunk.Data[i];
-
-                const SAABB LineBounds(Math::Min(Line.Start, Line.End), Math::Max(Line.Start, Line.End));
-                if (Frustum.IsInside(LineBounds))
-                {
-                    uint32 Idx = Constants::kIndexNoneU32;
-                    for (uint32 b = 0; b < S.NumBuckets; ++b)
-                    {
-                        if (S.BucketDepthTest[b] == Line.bDepthTest &&
-                            Math::EpsilonEqual(S.BucketThickness[b], Line.Thickness, Math::kSmallNumber))
-                        {
-                            Idx = b;
-                            break;
-                        }
-                    }
-                    if (Idx == Constants::kIndexNoneU32)
-                    {
-                        Idx = (S.NumBuckets < kMaxBuckets) ? S.NumBuckets++ : (kMaxBuckets - 1);
-                        S.BucketThickness[Idx] = Line.Thickness;
-                        S.BucketDepthTest[Idx] = Line.bDepthTest;
-                    }
-
-                    TVector<FSimpleElementVertex>& V = S.BucketVerts[Idx];
-                    V.Emplace(Line.Start, Line.ColorPacked);
-                    V.Emplace(Line.End,   Line.ColorPacked);
-                }
-
-                if (Line.bSingleFrame)
-                {
-                    continue;
-                }
-
-                Line.RemainingLifetime -= Dt;
-                if (Line.RemainingLifetime > 0.0f)
-                {
-                    S.Survivors.Add(Line);
-                }
-            }
-        }
-    }
-
-    void FDefaultSceneRenderer::FinalizeBatchedLines(FLineBatcherComponent& Batcher)
-    {
-        using FLineInstance = FLineBatcherComponent::FLineInstance;
-        constexpr uint32 kMaxBuckets = FLineBatchScratch::kMaxBuckets;
-
-        FFrameData& Frame       = *ExtractFrame;
-        auto& SimpleVertices    = Frame.Primitives.SimpleVertices;
-        auto& LineBatches       = Frame.Primitives.LineBatches;
-
-        TVector<FLineInstance>& Lines = Batcher.Lines;
-        auto& ThreadBuffers           = Batcher.ThreadBuffers;
-
-        const uint32 NumThreads = Jobs::GetNumThreadSlots();
-
-        struct FGlobalBucket
-        {
-            float   Thickness;
-            uint8   bDepthTest;
-            uint32  VertexCount;
-            uint32  StartVertex;
-        };
-        TInlineVector<FGlobalBucket, kMaxBuckets> Global;
-
-        for (uint32 t = 0; t < NumThreads; ++t)
-        {
-            FLineBatchScratch& S = LineBatchScratch[t];
-            for (uint32 b = 0; b < S.NumBuckets; ++b)
-            {
-                const uint32 VC = (uint32)S.BucketVerts[b].Num();
-                if (VC == 0)
-                {
-                    S.GlobalBucket[b] = Constants::kIndexNoneU32;
-                    continue;
-                }
-
-                uint32 G = Constants::kIndexNoneU32;
-                for (uint32 k = 0, n = (uint32)Global.Num(); k < n; ++k)
-                {
-                    if (Global[k].bDepthTest == S.BucketDepthTest[b] &&
-                        Math::EpsilonEqual(Global[k].Thickness, S.BucketThickness[b], Math::kSmallNumber))
-                    {
-                        G = k;
-                        break;
-                    }
-                }
-                if (G == Constants::kIndexNoneU32)
-                {
-                    G = (static_cast<uint32>(Global.Num()) < kMaxBuckets) ? (uint32)Global.Num() : (kMaxBuckets - 1);
-                    if (G == (uint32)Global.Num())
-                    {
-                        Global.Emplace(FGlobalBucket{ S.BucketThickness[b], S.BucketDepthTest[b], 0u, 0u });
-                    }
-                }
-                Global[G].VertexCount += VC;
-                S.GlobalBucket[b] = G;
-            }
-        }
-
-        // Prefix sum to give each global bucket a contiguous range in SimpleVertices.
-        const uint32 BaseVertex = (uint32)SimpleVertices.Num();
-        uint32 Cursor = BaseVertex;
-        for (FGlobalBucket& B : Global)
-        {
-            B.StartVertex = Cursor;
-            Cursor += B.VertexCount;
-        }
-        SimpleVertices.SetNum(Cursor);
-
-        const bool bParallel = (Cursor - BaseVertex) > 4096;
-
-        // Hand each (worker, bucket) a disjoint sub-range within its global bucket so the copy is race-free.
-        TInlineVector<uint32, kMaxBuckets> GlobalWrite;
-        GlobalWrite.SetNum(Global.Num());
-        for (uint32 k = 0, n = (uint32)Global.Num(); k < n; ++k)
-        {
-            GlobalWrite[k] = Global[k].StartVertex;
-        }
-        for (uint32 t = 0; t < NumThreads; ++t)
-        {
-            FLineBatchScratch& S = LineBatchScratch[t];
-            for (uint32 b = 0; b < S.NumBuckets; ++b)
-            {
-                const uint32 VC = (uint32)S.BucketVerts[b].Num();
-                if (VC == 0)
-                {
-                    continue;
-                }
-                const uint32 G = S.GlobalBucket[b];
-                S.WriteCursor[b] = GlobalWrite[G];
-                GlobalWrite[G] += VC;
-            }
-        }
-
-        // Parallel scatter, where each worker copies its buckets into their reserved slices.
-        FSimpleElementVertex* const Dst = SimpleVertices.GetData();
-        auto CopyBody = [&](const Jobs::FRange& Range)
-        {
-            LUMINA_PROFILE_SECTION("Copy Batched Lines");
-            for (uint32 t = Range.Start; t < Range.End; ++t)
-            {
-                FLineBatchScratch& S = LineBatchScratch[t];
-                for (uint32 b = 0; b < S.NumBuckets; ++b)
-                {
-                    const TVector<FSimpleElementVertex>& V = S.BucketVerts[b];
-                    if (V.IsEmpty())
-                    {
-                        continue;
-                    }
-                    Memory::Memcpy(Dst + S.WriteCursor[b], V.GetData(), V.Num() * sizeof(FSimpleElementVertex));
-                }
-            }
-        };
-        if (bParallel) { Jobs::ParallelFor(NumThreads, CopyBody, 1); }
-        else           { CopyBody(Jobs::FRange{ 0u, NumThreads, 0u }); }
-
-        LineBatches.Reserve(LineBatches.Num() + Global.Num());
-        for (const FGlobalBucket& B : Global)
-        {
-            LineBatches.Emplace(B.StartVertex, B.VertexCount, B.Thickness, (bool)B.bDepthTest);
-        }
-
-        // Rebuild the persistent line list from surviving (non-single-frame) lines; order is irrelevant.
-        uint32 SurvivorTotal = 0;
-        for (uint32 t = 0; t < NumThreads; ++t)
-        {
-            SurvivorTotal += (uint32)LineBatchScratch[t].Survivors.Num();
-        }
-        if (SurvivorTotal == 0)
-        {
-            Lines.Reset();
-        }
-        else
-        {
-            LineCompactScratch.Reset();
-            LineCompactScratch.Reserve(SurvivorTotal);
-            for (uint32 t = 0; t < NumThreads; ++t)
-            {
-                const TVector<FLineInstance>& Sv = LineBatchScratch[t].Survivors;
-                LineCompactScratch.Append(Sv);
-            }
-            swap(Lines, LineCompactScratch);
-        }
-
-        // Reset the per-worker produce buffers for next frame (capacity retained, so no per-frame realloc).
-        for (TVector<FLineInstance>& Buffer : ThreadBuffers)
-        {
-            Buffer.Reset();
-        }
-    }
-
-    void FDefaultSceneRenderer::ProcessBatchedTriangles(FTriangleBatcherComponent& Batcher)
-    {
-        FFrameData& Frame       = *ExtractFrame;
-        auto& SceneGlobalData   = Frame.SceneGlobalData;
-        auto& SolidVertices     = Frame.Primitives.SolidVertices;
-        auto& SolidBatches      = Frame.Primitives.SolidBatches;
-
-        Batcher.DrainQueue();
-
-        TVector<FTriangleBatcherComponent::FBatchInstance>& Batches = Batcher.Batches;
-        if (Batches.IsEmpty())
-        {
-            return;
-        }
-
-        const float Dt = SceneGlobalData.DeltaTime;
-        int32 WriteIdx = 0;
-        for (int32 i = 0, N = Batches.Num(); i < N; ++i)
-        {
-            FTriangleBatcherComponent::FBatchInstance& Batch = Batches[i];
-            if (!Batch.Vertices.IsEmpty())
-            {
-                const uint32 Start = (uint32)SolidVertices.Num();
-                SolidVertices.Append(Batch.Vertices);
-                SolidBatches.Emplace(Start, (uint32)Batch.Vertices.Num(), Batch.Mode);
-            }
-
-            if (Batch.bSingleFrame)
-            {
-                continue;
-            }
-
-            Batch.RemainingLifetime -= Dt;
-            if (Batch.RemainingLifetime > 0.0f)
-            {
-                if (WriteIdx != i)
-                {
-                    Batches[WriteIdx] = Move(Batch);
-                }
-                ++WriteIdx;
-            }
-        }
-        Batches.SetNum(WriteIdx);
     }
 
     void FDefaultSceneRenderer::DrawBillboard(int32 ResourceID, const FVector3& Location, float Scale)
@@ -1267,14 +963,7 @@ namespace Lumina
     {
         FFrameData& Frame = *ExtractFrame;
 
-        Frame.Primitives.SimpleVertices.Reset();
-        Frame.Primitives.LineBatches.Reset();
-        for (FImmediateLineRenderer::FDrawRange& Range : Frame.Primitives.ImmediateLines)
-        {
-            Range = {};
-        }
-        Frame.Primitives.SolidVertices.Reset();
-        Frame.Primitives.SolidBatches.Reset();
+        Frame.Primitives.DebugDraw.Reset();
         Frame.Views.CullViews.Reset();
         Frame.Views.CaptureViews.Reset();
         Frame.Views.CaptureLODViews.Reset();
@@ -1293,8 +982,6 @@ namespace Lumina
         Frame.Lighting.LightFunctionDraws.Reset();
         Frame.Primitives.BillboardInstances.Reset();
         Frame.Primitives.WidgetInstances.Reset();
-        Frame.Primitives.GlyphInstances.Reset();
-        Frame.Primitives.SpriteInstances.Reset();
         Frame.Primitives.SpriteBatches.Reset();
         Frame.Primitives.TextBatches.Reset();
 

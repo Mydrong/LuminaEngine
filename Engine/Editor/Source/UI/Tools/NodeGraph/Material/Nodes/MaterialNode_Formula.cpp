@@ -10,7 +10,7 @@ namespace Lumina
         constexpr FMaterialFormulaPin kCenter   = { "Center", 2, 0.5f };
         constexpr FMaterialFormulaPin kSoftness = { "Softness", 1, 0.01f };
         constexpr FMaterialFormulaPin kTime     = { "Time", 1, 0.0f, "GetTime()" };
-        constexpr FMaterialFormulaPin kPosition = { "Position", 3, 0.0f, "WorldPosition" };
+        constexpr FMaterialFormulaPin kPosition = { "Position", 3, 0.0f, "RenderToWorld(WorldPosition)" };
         constexpr FMaterialFormulaPin kNormal   = { "Normal", 3, 0.0f, "WorldNormal.xyz" };
         constexpr FMaterialFormulaPin kTangentNormal = { "Normal", 3, 0.0f, "float3(0.0, 0.0, 1.0)" };
         constexpr FMaterialFormulaPin kColor    = { "Color", 3, 1.0f };
@@ -1078,7 +1078,7 @@ namespace Lumina
     {
         static constexpr FMaterialFormulaPin Inputs[] = { kPosition };
         static constexpr FMaterialFormula Formula = { "Camera Distance", "Scene", "How far Position is from the camera.", Inputs, 1,
-            "float $ = distance({Position}, GetCameraPosition());",
+            "float $ = distance({Position}, RenderToWorld(GetCameraPosition()));",
             {}, EMaterialFormulaLimit::NoUI };
         return Formula;
     }
@@ -1087,7 +1087,7 @@ namespace Lumina
     {
         static constexpr FMaterialFormulaPin Inputs[] = { kPosition, { "Start", 1, 500.0f }, { "End", 1, 1000.0f } };
         static constexpr FMaterialFormula Formula = { "Distance Fade", "Scene", "0 closer to the camera than Start, rising to 1 at End, for fading detail out with distance.", Inputs, 1,
-            "float $ = saturate((distance({Position}, GetCameraPosition()) - {Start}) / max({End} - {Start}, 1e-5));",
+            "float $ = saturate((distance({Position}, RenderToWorld(GetCameraPosition())) - {Start}) / max({End} - {Start}, 1e-5));",
             {}, EMaterialFormulaLimit::NoUI };
         return Formula;
     }
@@ -1096,7 +1096,7 @@ namespace Lumina
     {
         static constexpr FMaterialFormulaPin Outputs[] = { { "Position", 3 }, { "Forward", 3 }, { "Right", 3 }, { "Up", 3 } };
         static constexpr FMaterialFormula Formula = { "Camera Vectors", "Scene", "The camera's world position and the directions it faces.", TSpan<const FMaterialFormulaPin>(), 3,
-            "float3 $_Position = GetCameraPosition();\n"
+            "float3 $_Position = RenderToWorld(GetCameraPosition());\n"
             "float3 $_Forward = GetCameraForward();\n"
             "float3 $_Right = GetCameraRight();\n"
             "float3 $_Up = GetCameraUp();",
@@ -1204,6 +1204,15 @@ namespace Lumina
         static constexpr FMaterialFormulaPin Inputs[] = { { "Opacity", 1, 0.5f } };
         static constexpr FMaterialFormula Formula = { "Dither Fade", "Utility", "Turns Opacity into a dithered 0 or 1 per pixel, for fading masked materials without sorting.", Inputs, 1,
             "float $ = step(FixedInterleavedGradientNoise(Input.Position.xy), {Opacity});",
+            {}, EMaterialFormulaLimit::PixelOnly };
+        return Formula;
+    }
+
+    const FMaterialFormula& CMaterialExpression_ShadowPassSwitch::GetFormula() const
+    {
+        static constexpr FMaterialFormulaPin Inputs[] = { { "Default", 0, 1.0f }, { "Shadow", 0, 1.0f } };
+        static constexpr FMaterialFormula Formula = { "Shadow Pass Switch", "Utility", "Shadow while drawing into a shadow map and Default everywhere else, such as a cutaway that still casts its full shadow.", Inputs, 0,
+            "{T} $ = MATERIAL_SHADOW_PASS != 0 ? {Shadow} : {Default};",
             {}, EMaterialFormulaLimit::PixelOnly };
         return Formula;
     }

@@ -28,6 +28,8 @@ namespace Lumina
             const bool bOnDisk = Store->HasFile() || Terrain.Resolution > kLargestInMemoryResample;
             const FString DataFile = bOnDisk ? FTerrainStoreRegistry::MakeDataFile() : FString();
             const FString DiskPath = bOnDisk ? FTerrainStoreRegistry::ResolveDiskPath(DataFile) : FString();
+            // Taken out before the resample, so the modifiers shape the new grid once instead of on top of their old work.
+            Store->GetModifierLayer().RemoveAll(*Store);
             TSharedPtr<FTerrainStore> Resampled = FTerrainStore::Resample(*Store, Terrain.Resolution, DiskPath);
             if (Resampled == nullptr)
             {
@@ -257,7 +259,7 @@ namespace Lumina
         auto Transforms     = Registry.GetStorage<SGlobalTransformComponent>();
         auto GrassStorage   = Registry.GetStorage<SGrassComponent>();
         auto TerrainAllView = Registry.View<ECS::Read<STerrainComponent>>();
-        auto TerrainView    = Registry.View<ECS::Write<STerrainComponent>, ECS::Without<SDisabledTag>>();
+        auto TerrainView    = Registry.View<ECS::Write<STerrainComponent>, ECS::Without<SInheritedDisabledTag>>();
 
         RefreshLiveEntities(TerrainAllView.GetDenseEntities(), Frame.Extracts.LiveTerrainEntities, TerrainDenseSnapshot);
 

@@ -17,9 +17,6 @@ namespace Lumina
             }
         }
 
-        // Koschmieder extinction ln(50)/V, where contrast falls to 2%.
-        constexpr float FogContrastThreshold = 3.912f;
-
         // Bands that widen with height, so climbing a hill keeps the IBL while a flight rebakes it every few hundred meters.
         float IBLAltitudeBand(float CameraY)
         {
@@ -36,7 +33,7 @@ namespace Lumina
         LUMINA_PROFILE_SECTION("Environment Processing");
 
         auto& EnvironmentParams = Frame.Volumetrics.EnvironmentParams;
-        auto EnvironmentView = Registry.View<ECS::Read<SEnvironmentComponent>, ECS::Without<SDisabledTag>>();
+        auto EnvironmentView = Registry.View<ECS::Read<SEnvironmentComponent>, ECS::Without<SInheritedDisabledTag>>();
         const SEnvironmentComponent* ActiveEnv = nullptr;
 
         bool bHasEnvironment           = false;
@@ -135,7 +132,7 @@ namespace Lumina
         LUMINA_PROFILE_SECTION("Skylight Processing");
 
         auto& LightData = Frame.Lighting.LightData;
-        auto SkyLightView = Registry.View<ECS::Read<SSkyLightComponent>, ECS::Without<SDisabledTag>>();
+        auto SkyLightView = Registry.View<ECS::Read<SSkyLightComponent>, ECS::Without<SInheritedDisabledTag>>();
 
         LightData.AmbientLight = FVector4(0.0f);
 
@@ -178,17 +175,16 @@ namespace Lumina
     {
         LUMINA_PROFILE_SCOPE();
         auto Transforms    = Registry.GetStorage<SGlobalTransformComponent>();
-        auto CloudView     = Registry.View<ECS::Read<SCloudComponent>, ECS::Without<SDisabledTag>>();
-        auto FogView       = Registry.View<ECS::Read<SExponentialHeightFogComponent>, ECS::Without<SDisabledTag>>();
-        auto FogVolumeView = Registry.View<ECS::Read<SLocalFogVolumeComponent>, ECS::Without<SDisabledTag>>();
+        auto CloudView     = Registry.View<ECS::Read<SCloudComponent>, ECS::Without<SInheritedDisabledTag>>();
+        auto FogView       = Registry.View<ECS::Read<SExponentialHeightFogComponent>, ECS::Without<SInheritedDisabledTag>>();
 
-        Jobs::Spawn(Jobs::EJobPriority::Normal, ExtractLatch, [this, &Frame, Transforms, CloudView, FogView, FogVolumeView]
+        Jobs::Spawn(Jobs::EJobPriority::Normal, ExtractLatch, [this, &Frame, Transforms, CloudView, FogView]
         {
-            ExtractFog(Frame, CloudView, FogView, FogVolumeView, Transforms);
+            ExtractFog(Frame, CloudView, FogView, Transforms);
         });
     }
 
-    void FDefaultSceneRenderer::ExtractFog(FFrameData& Frame, const auto& CloudView, const auto& FogView, const auto& FogVolumeView, const auto& Transforms)
+    void FDefaultSceneRenderer::ExtractFog(FFrameData& Frame, const auto& CloudView, const auto& FogView, const auto& Transforms)
     {
         using namespace SceneRendererExtractEnvironmentInternal;
 
@@ -208,6 +204,7 @@ namespace Lumina
 
         Frame.Volumetrics.bVolumetricFog = false;
         Frame.Volumetrics.FogParams      = FExponentialHeightFogParams{};
+        Frame.Volumetrics.ScreenScatterIntensity = 0.0f;
 
         FogView.ForEach([&Frame, &Transforms] (ECS::FEntity Entity, const SExponentialHeightFogComponent& Fog)
         {
@@ -223,6 +220,7 @@ namespace Lumina
             {
                 BaseHeight += Transform->GetLocation().y;
             }
+            BaseHeight -= Frame.Origin.Value.y;
 
             FExponentialHeightFogParams& P = Frame.Volumetrics.FogParams;
             P.InscatteringColor = FVector4(Fog.FogInscatteringColor, FogDensity);
@@ -255,6 +253,9 @@ namespace Lumina
                                               Math::Max(Fog.VolumetricMaxDistance, 1.0f));
             P.NoiseWind = FVector4(NoiseWind, NoiseFade);
 
+            Frame.Volumetrics.ScreenScatterIntensity = Fog.bScreenSpaceScattering ? Math::Max(Fog.ScreenScatteringIntensity, 0.0f) : 0.0f;
+            Frame.Volumetrics.ScreenScatterRadius    = Math::Saturate(Fog.ScreenScatteringRadius);
+
             Frame.Volumetrics.FarShaftSteps    = (uint32)Math::Clamp(Fog.FarShaftSteps, 0, 64);
             Frame.Volumetrics.FarShaftDistance = Math::Max(Fog.FarShaftDistance, 1.0f);
 
@@ -262,45 +263,16 @@ namespace Lumina
             Frame.Volumetrics.bVolumetricFog = Fog.bVolumetricFog;
         });
 
-        Frame.Volumetrics.FogVolumes.Reset();
         if (!Frame.Volumetrics.bHasFog || !Frame.Volumetrics.bVolumetricFog)
         {
             return;
         }
 
-        FogVolumeView.ForEach([&](ECS::FEntity Entity, const SLocalFogVolumeComponent& Volume)
+        FSceneRecordContext Context;
+        SyncRecords(FogVolumeRecords, Context, Frame);
+        if (FogVolumeRecords.Set.Num() > GFogMaxVolumes)
         {
-            if (!Volume.bEnabled)
-            {
-                return;
-            }
-
-            if (static_cast<uint32>(Frame.Volumetrics.FogVolumes.Num()) >= GFogMaxVolumes)
-            {
-                LOG_WARN_ONCE("[Rendering] More than {} local fog volumes reach the view (entity {} is dropped), so raise GFogMaxVolumes or disable the extra volumes.", GFogMaxVolumes, Entity.GetPacked());
-                return;
-            }
-
-            FVector3 Extent = FVector3(Math::Max(Volume.Extent.x, 0.01f),
-                                       Math::Max(Volume.Extent.y, 0.01f),
-                                       Math::Max(Volume.Extent.z, 0.01f));
-            if (Volume.bSphere)
-            {
-                // A sphere is a uniform scale, so the shader's radial test stays a plain length.
-                const float R = Math::Max(Extent.x, Math::Max(Extent.y, Extent.z));
-                Extent = FVector3(R, R, R);
-            }
-
-            const float Density = FogContrastThreshold / Math::Max(Volume.VisibilityDistance, 1.0f);
-
-            FGPUFogVolume& Item = Frame.Volumetrics.FogVolumes.EmplaceGetRef();
-            Item.WorldToVolume = Math::Inverse(Math::Scale(Transforms.Read(Entity).GetMatrix(), Extent));
-            Item.Albedo        = FVector4(Volume.Albedo, Density);
-            Item.Emissive      = FVector4(Volume.EmissiveColor * Math::Max(Volume.EmissiveIntensity, 0.0f), 0.0f);
-            Item.Params        = FVector4(Volume.bSphere ? 1.0f : 0.0f,
-                                          Math::Clamp(Volume.EdgeSoftness, 0.001f, 1.0f),
-                                          Math::Max(Volume.ScatteringIntensity, 0.0f),
-                                          0.0f);
-        });
+            LOG_WARN_ONCE("[Rendering] More than {} local fog volumes are enabled, so the extra ones are dropped. Raise GFogMaxVolumes or disable some.", GFogMaxVolumes);
+        }
     }
 }

@@ -4,8 +4,9 @@
 #include "ComponentVisualizer.h"
 #include "ComponentVisualizerContext.h"
 #include "Core/Math/Color.h"
-#include "Renderer/PrimitiveDrawInterface.h"
+#include "World/WorldDebugInterface.h"
 #include "Tools/UI/ImGui/ImGuiDesignIcons.h"
+#include "UI/Tools/BrushModeUI.h"
 #include "Tools/Import/ImportHelpers.h"
 #include "Audio/AudioTypes.h"
 #include "Assets/AssetTypes/Audio/SoundBase.h"
@@ -20,6 +21,10 @@
 #include "World/Entity/Components/PerceptionComponent.h"
 #include "World/Entity/Components/ReflectionProbeComponent.h"
 #include "World/Entity/Components/SplineComponent.h"
+#include "World/Entity/Components/TerrainAreaComponent.h"
+#include "World/Entity/Components/TerrainErosionComponent.h"
+#include "World/Entity/Components/TerrainLandformComponent.h"
+#include "World/Entity/Components/TerrainSplineComponent.h"
 #include "World/Entity/Components/TransformComponent.h"
 #include "World/Entity/Components/WindBlockerComponent.h"
 
@@ -33,7 +38,7 @@ namespace Lumina
         static FOnceFlag Flag;
         CallOnce(Flag, []()
         {
-            Singleton = NewObject<CComponentVisualizerRegistry>();
+            Singleton = NewRootedObject<CComponentVisualizerRegistry>();
         });
 
         return *Singleton;
@@ -162,20 +167,20 @@ namespace Lumina
         constexpr FVector4 kAudioActive(0.40f, 1.00f, 0.80f, 1.0f);
         constexpr FVector4 kAudioAsset(1.00f, 0.78f, 0.30f, 1.0f);
 
-        void DrawAudioAttenuation(IPrimitiveDrawInterface* PDI, const FVector3& Center, const FQuat& Rotation,
+        void DrawAudioAttenuation(FWorldDebugInterface* PDI, const FVector3& Center, const FQuat& Rotation,
             const SAudioAttenuation& Attenuation, bool bSpatialized, bool bPlaying)
         {
             if (!bSpatialized || Attenuation.Model == EAudioAttenuationModel::None)
             {
-                PDI->DrawSphere(Center, 0.3f, kAudioFlat, 12, 2.0f, true, 0.0f);
+                PDI->DrawSphere(Center, 0.3f, kAudioFlat, 2.0f, true, 0.0f);
                 return;
             }
 
             const FVector4 Inner = bPlaying ? kAudioActive : kAudioInner;
             const FVector4 Outer = bPlaying ? kAudioActive : kAudioOuter;
 
-            PDI->DrawSphere(Center, Attenuation.MinDistance, Inner, 24, 1.5f, true, 0.0f);
-            PDI->DrawSphere(Center, Attenuation.MaxDistance, Outer, 32, 2.0f, true, 0.0f);
+            PDI->DrawSphere(Center, Attenuation.MinDistance, Inner, 1.5f, true, 0.0f);
+            PDI->DrawSphere(Center, Attenuation.MaxDistance, Outer, 2.0f, true, 0.0f);
 
             if (Attenuation.ConeOuterAngle >= 360.0f)
             {
@@ -184,11 +189,11 @@ namespace Lumina
 
             // Cone angles are full widths, while DrawCone takes the half angle from the axis.
             const FVector3 Forward = Rotation * FViewVolume::ForwardAxis;
-            PDI->DrawCone(Center, Forward, Math::Radians(Attenuation.ConeOuterAngle * 0.5f), Attenuation.MaxDistance, Outer, 20, 3, 1.5f, true, 0.0f);
+            PDI->DrawCone(Center, Forward, Math::Radians(Attenuation.ConeOuterAngle * 0.5f), Attenuation.MaxDistance, Outer, 1.5f, true, 0.0f);
 
             if (Attenuation.ConeInnerAngle < Attenuation.ConeOuterAngle)
             {
-                PDI->DrawCone(Center, Forward, Math::Radians(Attenuation.ConeInnerAngle * 0.5f), Attenuation.MaxDistance, Inner, 20, 3, 1.5f, true, 0.0f);
+                PDI->DrawCone(Center, Forward, Math::Radians(Attenuation.ConeInnerAngle * 0.5f), Attenuation.MaxDistance, Inner, 1.5f, true, 0.0f);
             }
         }
 
@@ -376,7 +381,7 @@ namespace Lumina
         }
 
         // Two rings joined by vertical spokes, optionally tapered, shared by the cylinder visualizers.
-        void DrawWireCylinder(IPrimitiveDrawInterface* PDI, const FVector3& Center, const FQuat& Rot,
+        void DrawWireCylinder(FWorldDebugInterface* PDI, const FVector3& Center, const FQuat& Rot,
             float TopRadius, float BottomRadius, float HalfHeight, const FVector4& Color, float Thickness)
         {
             const FVector3 Up     = Rot * FVector3(0.0f, 1.0f, 0.0f);
@@ -413,13 +418,13 @@ namespace Lumina
         return SPointLightComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_PointLight::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_PointLight::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SPointLightComponent& PointLight = Registry.Get<ECS::Read<SPointLightComponent>>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
         
         PDI->DrawSphere(Transform.GetLocation(), PointLight.Attenuation, 
-            FVector4(PointLight.LightColor, 1.0f), 32, 1.0f, true, 0.0f);
+            FVector4(PointLight.LightColor, 1.0f), 1.0f, true, 0.0f);
     }
 
     void CComponentVisualizer_PointLight::DrawVisualization(FComponentVisualizerContext& Context)
@@ -458,7 +463,7 @@ namespace Lumina
         return SAreaLightComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_AreaLight::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_AreaLight::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SAreaLightComponent& Light     = Registry.Get<ECS::Read<SAreaLightComponent>>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -483,7 +488,7 @@ namespace Lumina
         return SSpotLightComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_SpotLight::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_SpotLight::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SSpotLightComponent& SpotLight    = Registry.Get<ECS::Read<SSpotLightComponent>>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -572,7 +577,7 @@ namespace Lumina
         return SDirectionalLightComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_DirectionalLight::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_DirectionalLight::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const auto& Light       = Registry.Get<ECS::Read<SDirectionalLightComponent>>(Entity);
         const auto& Transform   = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -586,13 +591,13 @@ namespace Lumina
     }
 
     // Collider offsets are scaled by the entity, as physics builds them, so a scaled body draws its shape where it collides.
-    void CComponentVisualizer_SphereCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_SphereCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SSphereColliderComponent& Sphere = Registry.Get<SSphereColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
 
         const FVector3 Center = Transform.TransformPosition(Sphere.TranslationOffset);
-        PDI->DrawSphere(Center, Sphere.Radius * Transform.GetMaxScale(), ColliderColor(Sphere.bIsTrigger), 8, 3.5f, true, 0.0f);
+        PDI->DrawSphere(Center, Sphere.Radius * Transform.GetMaxScale(), ColliderColor(Sphere.bIsTrigger), 3.5f, true, 0.0f);
     }
 
     void CComponentVisualizer_SphereCollider::DrawVisualization(FComponentVisualizerContext& Context)
@@ -627,7 +632,7 @@ namespace Lumina
         return SBoxColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_BoxCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_BoxCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SBoxColliderComponent& Box = Registry.Get<SBoxColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -697,13 +702,10 @@ namespace Lumina
         ImGui::PushID((int)Context.GetEntity().GetPacked());
         if (Context.BeginPanel("##BoxColliderFace", Face.Center))
         {
-            ImGui::TextUnformatted(BoxFaceName(Face.Axis, Face.Sign));
-            ImGui::SameLine();
-            ImGui::TextDisabled("face");
-            ImGui::Separator();
+            const bool bClosed = Context.PanelHeader(BoxFaceName(Face.Axis, Face.Sign), "face");
 
             float LocalSize = Box.HalfExtent[Face.Axis] * 2.0f;
-            ImGui::SetNextItemWidth(120.0f);
+            BrushUI::RowLabel("Size");
             const bool bSizeEdited = ImGui::DragFloat("##Size", &LocalSize, 0.01f, kMinColliderExtent * 2.0f, 100000.0f, "%.3f m");
             if (ImGui::IsItemActivated())
             {
@@ -728,7 +730,7 @@ namespace Lumina
                 Context.EndEdit();
             }
 
-            if (ImGui::SmallButton("Center"))
+            if (ImGui::Button("Center on Entity", ImVec2(-FLT_MIN, 0.0f)))
             {
                 Context.BeginEdit("Center Box Collider");
                 Box.TranslationOffset = FVector3(0.0f);
@@ -736,8 +738,7 @@ namespace Lumina
                 Context.EndEdit();
             }
 
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Done"))
+            if (bClosed)
             {
                 Context.ClearSubElementSelection();
             }
@@ -753,7 +754,7 @@ namespace Lumina
         return SCapsuleColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_CapsuleCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_CapsuleCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SCapsuleColliderComponent& Capsule = Registry.Get<SCapsuleColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform     = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -764,7 +765,7 @@ namespace Lumina
         const FVector3 Center = Transform.TransformPosition(Capsule.TranslationOffset);
         const FVector3 Axis   = WorldRot * FVector3(0.0f, Capsule.HalfHeight * Scale, 0.0f);
 
-        PDI->DrawCapsule(Center - Axis, Center + Axis, Capsule.Radius * Scale, ColliderColor(Capsule.bIsTrigger), 12, 3.5f, true, 0.0f);
+        PDI->DrawCapsule(Center - Axis, Center + Axis, Capsule.Radius * Scale, ColliderColor(Capsule.bIsTrigger), 3.5f, true, 0.0f);
     }
 
     void CComponentVisualizer_CapsuleCollider::DrawVisualization(FComponentVisualizerContext& Context)
@@ -834,7 +835,7 @@ namespace Lumina
         return SCylinderColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_CylinderCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_CylinderCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SCylinderColliderComponent& Cyl = Registry.Get<SCylinderColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform  = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -852,7 +853,7 @@ namespace Lumina
         return SCharacterPhysicsComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_CharacterPhysics::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_CharacterPhysics::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SCharacterPhysicsComponent& Character = Registry.Get<SCharacterPhysicsComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -866,7 +867,7 @@ namespace Lumina
         const FVector3 Center = Transform.GetLocation() + Rotation * (Character.TranslationOffset - FVector3(0.0f, CenterDrop, 0.0f));
         const FVector3 Axis = Rotation * FVector3(0.0f, HalfHeight, 0.0f);
 
-        PDI->DrawCapsule(Center - Axis, Center + Axis, Character.Radius, FColor::Blue, 12, 2.0f, true, 0.0f);
+        PDI->DrawCapsule(Center - Axis, Center + Axis, Character.Radius, FColor::Blue, 2.0f, true, 0.0f);
     }
 
     CStruct* CComponentVisualizer_RigidBody::GetSupportedComponentType() const
@@ -874,7 +875,7 @@ namespace Lumina
         return SRigidBodyComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_RigidBody::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_RigidBody::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SRigidBodyComponent& Body      = Registry.Get<SRigidBodyComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -886,7 +887,7 @@ namespace Lumina
 
         const FVector3 WorldCOM = Transform.TransformPosition(Body.CenterOfMassOffset);
 
-        PDI->DrawSphere(WorldCOM, 0.08f, FVector4(1.0f, 0.0f, 1.0f, 1.0f), 12, 2.0f, false, 0.0f);
+        PDI->DrawSphere(WorldCOM, 0.08f, FVector4(1.0f, 0.0f, 1.0f, 1.0f), 2.0f, false, 0.0f);
         PDI->DrawLine(Transform.GetLocation(), WorldCOM, FVector4(1.0f, 0.0f, 1.0f, 1.0f), 2.0f, false, 0.0f);
     }
 
@@ -895,7 +896,7 @@ namespace Lumina
         return SCameraComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_Camera::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_Camera::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const auto& Transform   = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
         const auto& Camera      = Registry.Get<SCameraComponent>(Entity);
@@ -920,7 +921,7 @@ namespace Lumina
         return SDecalComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_Decal::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_Decal::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SDecalComponent& Decal         = Registry.Get<ECS::Read<SDecalComponent>>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -991,7 +992,7 @@ namespace Lumina
         return SReflectionProbeComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_ReflectionProbe::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_ReflectionProbe::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SReflectionProbeComponent& Probe = Registry.Get<ECS::Read<SReflectionProbeComponent>>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1018,10 +1019,10 @@ namespace Lumina
         {
             // Sphere mode ignores Y and Z, and extraction collapses them too, so the shader test matches.
             const float Radius = Math::Max(Probe.Extent.x, 0.001f) * MaxScale;
-            PDI->DrawSphere(Location, Radius, OuterColor, 24, 2.0f, true, 0.0f);
+            PDI->DrawSphere(Location, Radius, OuterColor, 2.0f, true, 0.0f);
             if (Band > 0.01f)
             {
-                PDI->DrawSphere(Location, Radius + Band, BandColor, 24, 1.0f, true, 0.0f);
+                PDI->DrawSphere(Location, Radius + Band, BandColor, 1.0f, true, 0.0f);
             }
         }
         else
@@ -1041,7 +1042,7 @@ namespace Lumina
         // Scaled off the volume so the marker stays readable on both a 1 m prop probe and a 50 m room.
         const float MarkerRadius = Math::Max(Math::Max(Probe.Extent.x, Probe.Extent.y), Probe.Extent.z)
                                  * MaxScale * 0.05f;
-        PDI->DrawSphere(CaptureWorld, Math::Max(MarkerRadius, 0.05f), CaptureColor, 12, 2.0f, false, 0.0f);
+        PDI->DrawSphere(CaptureWorld, Math::Max(MarkerRadius, 0.05f), CaptureColor, 2.0f, false, 0.0f);
 
         if (Math::LengthSquared(Probe.CaptureOffset) > 1e-6f)
         {
@@ -1054,7 +1055,7 @@ namespace Lumina
         return STaperedCapsuleColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_TaperedCapsuleCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_TaperedCapsuleCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const STaperedCapsuleColliderComponent& TC = Registry.Get<STaperedCapsuleColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1069,8 +1070,8 @@ namespace Lumina
         const FVector3 Up    = WorldRot * FVector3(0.0f, 1.0f, 0.0f);
 
         DrawWireCylinder(PDI, Center, WorldRot, TopR, BotR, HalfH, Color, 3.5f);
-        PDI->DrawSphere(Center + Up * HalfH, TopR, Color, 10, 3.5f, true, 0.0f);
-        PDI->DrawSphere(Center - Up * HalfH, BotR, Color, 10, 3.5f, true, 0.0f);
+        PDI->DrawSphere(Center + Up * HalfH, TopR, Color, 3.5f, true, 0.0f);
+        PDI->DrawSphere(Center - Up * HalfH, BotR, Color, 3.5f, true, 0.0f);
     }
 
     CStruct* CComponentVisualizer_TaperedCylinderCollider::GetSupportedComponentType() const
@@ -1078,7 +1079,7 @@ namespace Lumina
         return STaperedCylinderColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_TaperedCylinderCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_TaperedCylinderCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const STaperedCylinderColliderComponent& TC = Registry.Get<STaperedCylinderColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1095,7 +1096,7 @@ namespace Lumina
         return SPlaneColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_PlaneCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_PlaneCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SPlaneColliderComponent& Plane = Registry.Get<SPlaneColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1130,7 +1131,7 @@ namespace Lumina
         return SCompoundColliderComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_CompoundCollider::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_CompoundCollider::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SCompoundColliderComponent& Comp = Registry.Get<SCompoundColliderComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1151,12 +1152,12 @@ namespace Lumina
                 PDI->DrawBox(Center, Sub.HalfExtent * Scale, Rot, Color, 3.0f, true, 0.0f);
                 break;
             case ECompoundShapeType::Sphere:
-                PDI->DrawSphere(Center, Sub.Radius * Scale, Color, 10, 3.0f, true, 0.0f);
+                PDI->DrawSphere(Center, Sub.Radius * Scale, Color, 3.0f, true, 0.0f);
                 break;
             case ECompoundShapeType::Capsule:
             {
                 const FVector3 Axis = Rot * FVector3(0.0f, Sub.HalfHeight * Scale, 0.0f);
-                PDI->DrawCapsule(Center - Axis, Center + Axis, Sub.Radius * Scale, Color, 10, 3.0f, true, 0.0f);
+                PDI->DrawCapsule(Center - Axis, Center + Axis, Sub.Radius * Scale, Color, 3.0f, true, 0.0f);
                 break;
             }
             case ECompoundShapeType::Cylinder:
@@ -1171,7 +1172,7 @@ namespace Lumina
         return SConveyorComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_Conveyor::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_Conveyor::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SConveyorComponent& Conveyor   = Registry.Get<SConveyorComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1192,7 +1193,7 @@ namespace Lumina
         return SPhysicsConstraintComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_PhysicsConstraint::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_PhysicsConstraint::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SPhysicsConstraintComponent& Con = Registry.Get<SPhysicsConstraintComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1202,7 +1203,7 @@ namespace Lumina
         const FVector3 Pivot    = WorldLoc + WorldRot * Con.PivotOffset;
 
         // Pivot marker.
-        PDI->DrawSphere(Pivot, 0.08f, FVector4(1.0f, 0.9f, 0.2f, 1.0f), 10, 3.0f, false, 0.0f);
+        PDI->DrawSphere(Pivot, 0.08f, FVector4(1.0f, 0.9f, 0.2f, 1.0f), 3.0f, false, 0.0f);
 
         // Constraint axis (hinge rotation / slider direction / cone & twist axis), drawn both ways.
         const FVector4 AxisColor(0.2f, 0.8f, 1.0f, 1.0f);
@@ -1214,7 +1215,7 @@ namespace Lumina
         // Shows the allowed swing half-angle for a cone limit.
         if (Con.Type == EPhysicsConstraintType::Cone)
         {
-            PDI->DrawCone(Pivot, AxisN, Math::Radians(Con.ConeHalfAngle), 0.6f, AxisColor, 16, 4, 2.0f, false, 0.0f);
+            PDI->DrawCone(Pivot, AxisN, Math::Radians(Con.ConeHalfAngle), 0.6f, AxisColor, 2.0f, false, 0.0f);
         }
 
         // Line to the connected body (nothing drawn when anchored to the world).
@@ -1236,7 +1237,7 @@ namespace Lumina
         return SPerceptionComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_AIPerception::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_AIPerception::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SPerceptionComponent& Perception = Registry.Get<SPerceptionComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1248,12 +1249,12 @@ namespace Lumina
         if (Perception.bSightEnabled)
         {
             PDI->DrawCone(Eye, Forward, Math::Radians(Perception.SightFOVDegrees * 0.5f), Perception.SightRadius,
-                FVector4(0.2f, 0.8f, 1.0f, 1.0f), 16, 4, 2.0f, true, 0.0f);
-            PDI->DrawSphere(Eye, Perception.LoseSightRadius, FVector4(0.25f, 0.3f, 0.6f, 1.0f), 16, 1.5f, true, 0.0f);
+                FVector4(0.2f, 0.8f, 1.0f, 1.0f), 2.0f, true, 0.0f);
+            PDI->DrawSphere(Eye, Perception.LoseSightRadius, FVector4(0.25f, 0.3f, 0.6f, 1.0f), 1.5f, true, 0.0f);
         }
         if (Perception.bHearingEnabled)
         {
-            PDI->DrawSphere(Location, Perception.HearingRadius, FVector4(1.0f, 0.85f, 0.2f, 1.0f), 16, 1.5f, true, 0.0f);
+            PDI->DrawSphere(Location, Perception.HearingRadius, FVector4(1.0f, 0.85f, 0.2f, 1.0f), 1.5f, true, 0.0f);
         }
     }
 
@@ -1262,7 +1263,7 @@ namespace Lumina
         return SSplineComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_Spline::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_Spline::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SSplineComponent&    Spline    = Registry.Get<ECS::Read<SSplineComponent>>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1308,7 +1309,7 @@ namespace Lumina
         for (const SSplinePoint& Point : Spline.Points)
         {
             const FVector3 World = ToWorld(Point.Location);
-            PDI->DrawSphere(World, MarkerRadius, PointColor, 10, 2.0f, false, 0.0f);
+            PDI->DrawSphere(World, MarkerRadius, PointColor, 2.0f, false, 0.0f);
 
             // A Hermite tangent is three times the chord it produces, so draw the handle at a third length.
             if (Point.TangentMode == ESplineTangentMode::User)
@@ -1317,12 +1318,315 @@ namespace Lumina
                 const FVector3 Leave  = ToWorld(Point.Location + Point.LeaveTangent / 3.0f);
 
                 PDI->DrawLine(World, Arrive, ArriveColor, 1.5f, false, 0.0f);
-                PDI->DrawSphere(Arrive, MarkerRadius * 0.6f, ArriveColor, 8, 1.5f, false, 0.0f);
+                PDI->DrawSphere(Arrive, MarkerRadius * 0.6f, ArriveColor, 1.5f, false, 0.0f);
 
                 PDI->DrawLine(World, Leave, LeaveColor, 1.5f, false, 0.0f);
-                PDI->DrawSphere(Leave, MarkerRadius * 0.6f, LeaveColor, 8, 1.5f, false, 0.0f);
+                PDI->DrawSphere(Leave, MarkerRadius * 0.6f, LeaveColor, 1.5f, false, 0.0f);
             }
         }
+    }
+
+    CStruct* CComponentVisualizer_TerrainSpline::GetSupportedComponentType() const
+    {
+        return STerrainSplineComponent::StaticStruct();
+    }
+
+    void CComponentVisualizer_TerrainSpline::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    {
+        const ECS::TComponentStorage<SSplineComponent> Splines = Registry.FindStorage<SSplineComponent>();
+        const SSplineComponent* Spline = Splines ? Splines.TryRead(Entity) : nullptr;
+        if (Spline == nullptr || Spline->GetNumSegments() == 0)
+        {
+            return;
+        }
+        const STerrainSplineComponent&   Shape     = Registry.Get<ECS::Read<STerrainSplineComponent>>(Entity);
+        const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
+        const FTransform LocalToWorld = Transform.Transform;
+
+        const FVector4 BedColor(0.30f, 0.85f, 1.00f, 1.0f);
+        const FVector4 FalloffColor(0.30f, 0.85f, 1.00f, 0.45f);
+
+        constexpr int32 kStepsPerSegment = 12;
+        const int32 TotalSteps = Spline->GetNumSegments() * kStepsPerSegment;
+        FVector3 Previous[4];
+        for (int32 Step = 0; Step <= TotalSteps; ++Step)
+        {
+            const float    Key     = float(Step) / float(kStepsPerSegment);
+            const FVector3 Center  = LocalToWorld.TransformPosition(Spline->EvaluatePosition(Key));
+            const FVector3 Along   = LocalToWorld.TransformVector(Spline->EvaluateTangent(Key));
+            const FVector3 Scale   = Spline->EvaluateScale(Key);
+            const FVector3 Flat    = FVector3(Along.z, 0.0f, -Along.x);
+            const FVector3 Side    = Math::Length(Flat) > 1e-4f ? Math::Normalize(Flat) : FVector3(1.0f, 0.0f, 0.0f);
+            const float    Bed     = 0.5f * Shape.Width * Math::Max(Scale.x, 0.0f);
+            const float    Outer   = Bed + Shape.Falloff * Math::Max(Scale.z, 0.0f);
+            const FVector3 Edges[4] = { Center - Side * Bed, Center + Side * Bed, Center - Side * Outer, Center + Side * Outer };
+            for (int32 Edge = 0; Step > 0 && Edge < 4; ++Edge)
+            {
+                // The bed shows through the ground, since a cut buries the line that would mark it.
+                PDI->DrawLine(Previous[Edge], Edges[Edge], Edge < 2 ? BedColor : FalloffColor, Edge < 2 ? 2.0f : 1.0f, Edge >= 2, 0.0f);
+            }
+            if (Step % kStepsPerSegment == 0)
+            {
+                PDI->DrawLine(Edges[2], Edges[3], FalloffColor, 1.0f, true, 0.0f);
+            }
+            Memory::Memcpy(Previous, Edges, sizeof(Edges));
+        }
+    }
+
+    void CComponentVisualizer_TerrainSpline::DrawVisualization(FComponentVisualizerContext& Context)
+    {
+        STerrainSplineComponent& Shape = Context.Get<STerrainSplineComponent>();
+        const ECS::TComponentStorage<SSplineComponent> Splines = Context.GetRegistry().FindStorage<SSplineComponent>();
+        const SSplineComponent* Spline = Splines ? Splines.TryRead(Context.GetEntity()) : nullptr;
+        if (Spline == nullptr || Spline->GetNumSegments() == 0)
+        {
+            return;
+        }
+        const FTransform LocalToWorld = Context.Get<ECS::Read<SGlobalTransformComponent>>().Transform;
+
+        // The handles ride the middle of the spline, where they are least likely to sit on a point's own.
+        const float    Key    = float(Spline->GetNumSegments()) * 0.5f;
+        const FVector3 Center = LocalToWorld.TransformPosition(Spline->EvaluatePosition(Key));
+        const FVector3 Along  = LocalToWorld.TransformVector(Spline->EvaluateTangent(Key));
+        const FVector3 Scale  = Math::Max(Spline->EvaluateScale(Key), FVector3(1e-3f));
+        const FVector3 Flat   = FVector3(Along.z, 0.0f, -Along.x);
+        const FVector3 Side   = Math::Length(Flat) > 1e-4f ? Math::Normalize(Flat) : FVector3(1.0f, 0.0f, 0.0f);
+        const float    Bed    = 0.5f * Shape.Width * Scale.x;
+        const float    Outer  = Bed + Shape.Falloff * Scale.z;
+
+        const FVisualizerHandleResult WidthResult = Context.AxisHandle(0, Center + Side * Bed, Side, ScalarStyle("Drag to set the bed width."));
+        if (WidthResult.bChanged)
+        {
+            Context.NameEdit("Set Terrain Spline Width");
+            Shape.Width  = Math::Max(Shape.Width + 2.0f * WidthResult.ScalarDelta / Scale.x, 0.0f);
+            Shape.Preset = ETerrainSplinePreset::Custom;
+            Context.MarkDirty();
+        }
+        const FVisualizerHandleResult FalloffResult = Context.AxisHandle(1, Center + Side * Outer, Side, ScalarStyle("Drag to set the falloff."));
+        if (FalloffResult.bChanged)
+        {
+            Context.NameEdit("Set Terrain Spline Falloff");
+            Shape.Falloff = Math::Max(Shape.Falloff + FalloffResult.ScalarDelta / Scale.z, 0.0f);
+            Shape.Preset  = ETerrainSplinePreset::Custom;
+            Context.MarkDirty();
+        }
+
+        const FVector4 Color(0.30f, 0.85f, 1.00f, 1.0f);
+        if (WidthResult.bHovered || WidthResult.bActive)
+        {
+            Context.Measurement(Center - Side * Bed, Center + Side * Bed, Color, "%.1f m wide", Shape.Width * Scale.x);
+        }
+        else if (FalloffResult.bHovered || FalloffResult.bActive)
+        {
+            Context.Measurement(Center + Side * Bed, Center + Side * Outer, Color, "%.1f m falloff", Shape.Falloff * Scale.z);
+        }
+    }
+
+    CStruct* CComponentVisualizer_TerrainLandform::GetSupportedComponentType() const
+    {
+        return STerrainLandformComponent::StaticStruct();
+    }
+
+    void CComponentVisualizer_TerrainLandform::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    {
+        const STerrainLandformComponent& Shape     = Registry.Get<ECS::Read<STerrainLandformComponent>>(Entity);
+        const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
+        const FMatrix4 LocalToWorld = Transform.GetMatrix();
+        const FVector3 Center = FVector3(LocalToWorld[3]);
+        const FVector3 AxisX(LocalToWorld[0].x, 0.0f, LocalToWorld[0].z);
+        const FVector3 AxisZ(LocalToWorld[2].x, 0.0f, LocalToWorld[2].z);
+        const FVector3 Summit = Center + FVector3(0.0f, Shape.Height * Math::Length(FVector3(LocalToWorld[1])), 0.0f);
+
+        const FVector4 FootColor(1.00f, 0.72f, 0.25f, 1.0f);
+        const FVector4 InnerColor(1.00f, 0.72f, 0.25f, 0.45f);
+
+        constexpr int32 kRingSteps = 64;
+        const auto DrawRing = [&](float Radius, const FVector3& Origin, const FVector4& Color, float Thickness)
+        {
+            FVector3 Previous = Origin + AxisX * Radius;
+            for (int32 Step = 1; Step <= kRingSteps; ++Step)
+            {
+                const float    Angle = Math::TwoPi<float>() * float(Step) / float(kRingSteps);
+                const FVector3 Point = Origin + (AxisX * std::cos(Angle) + AxisZ * std::sin(Angle)) * Radius;
+                PDI->DrawLine(Previous, Point, Color, Thickness, false, 0.0f);
+                Previous = Point;
+            }
+        };
+
+        DrawRing(Shape.Radius, Center, FootColor, 2.0f);
+        if (Shape.TopSize > 0.0f)
+        {
+            DrawRing(Shape.Radius * Shape.TopSize, Summit, InnerColor, 1.0f);
+        }
+        if (Shape.CraterSize > 0.0f)
+        {
+            DrawRing(Shape.Radius * Shape.CraterSize, Summit, InnerColor, 1.0f);
+        }
+        PDI->DrawLine(Center, Summit, FootColor, 2.0f, false, 0.0f);
+    }
+
+    void CComponentVisualizer_TerrainLandform::DrawVisualization(FComponentVisualizerContext& Context)
+    {
+        STerrainLandformComponent& Shape = Context.Get<STerrainLandformComponent>();
+        const FMatrix4 LocalToWorld = Context.Get<ECS::Read<SGlobalTransformComponent>>().GetMatrix();
+        const FVector3 Center = FVector3(LocalToWorld[3]);
+        const FVector3 AxisX(LocalToWorld[0].x, 0.0f, LocalToWorld[0].z);
+        const float    ScaleX = Math::Max(Math::Length(AxisX), 1e-4f);
+        const float    ScaleY = Math::Max(Math::Length(FVector3(LocalToWorld[1])), 1e-4f);
+        const FVector3 Out    = AxisX / ScaleX;
+        const FVector3 Up(0.0f, 1.0f, 0.0f);
+        const FVector3 Summit = Center + Up * (Shape.Height * ScaleY);
+        const FVector4 Color(1.00f, 0.72f, 0.25f, 1.0f);
+
+        const FVisualizerHandleResult RadiusResult = Context.AxisHandle(0, Center + Out * (Shape.Radius * ScaleX), Out, ScalarStyle("Drag to set the radius."));
+        if (RadiusResult.bChanged)
+        {
+            Context.NameEdit("Set Landform Radius");
+            Shape.Radius = Math::Max(Shape.Radius + RadiusResult.ScalarDelta / ScaleX, 1.0f);
+            Shape.Preset = ETerrainLandformPreset::Custom;
+            Context.MarkDirty();
+        }
+        const FVisualizerHandleResult HeightResult = Context.AxisHandle(1, Summit, Up, ScalarStyle("Drag to set the height."));
+        if (HeightResult.bChanged)
+        {
+            Context.NameEdit("Set Landform Height");
+            Shape.Height = Shape.Height + HeightResult.ScalarDelta / ScaleY;
+            Shape.Preset = ETerrainLandformPreset::Custom;
+            Context.MarkDirty();
+        }
+
+        if (RadiusResult.bHovered || RadiusResult.bActive)
+        {
+            Context.Measurement(Center, Center + Out * (Shape.Radius * ScaleX), Color, "%.0f m radius", Shape.Radius * ScaleX);
+        }
+        else if (HeightResult.bHovered || HeightResult.bActive)
+        {
+            Context.Measurement(Center, Summit, Color, "%.0f m high", Shape.Height * ScaleY);
+        }
+    }
+
+    namespace
+    {
+        // A box on the ground under an entity, as terrain areas and erosion boxes both lay one out.
+        struct FGroundBox
+        {
+            FVector3 Center;
+            FVector3 AxisX;
+            FVector3 AxisZ;
+            FVector2 Scale;
+
+            explicit FGroundBox(const FMatrix4& LocalToWorld)
+                : Center(LocalToWorld[3])
+            {
+                const FVector3 X(LocalToWorld[0].x, 0.0f, LocalToWorld[0].z);
+                const FVector3 Z(LocalToWorld[2].x, 0.0f, LocalToWorld[2].z);
+                Scale = FVector2(Math::Max(Math::Length(X), 1e-4f), Math::Max(Math::Length(Z), 1e-4f));
+                AxisX = X / Scale.x;
+                AxisZ = Z / Scale.y;
+            }
+
+            void Draw(FWorldDebugInterface* PDI, const FVector2& Half, bool bEllipse, const FVector4& Color, float Thickness) const
+            {
+                constexpr int32 kSteps = 64;
+                const auto At = [&](int32 Step)
+                {
+                    if (bEllipse)
+                    {
+                        const float Angle = Math::TwoPi<float>() * float(Step) / float(kSteps);
+                        return Center + AxisX * (std::cos(Angle) * Half.x) + AxisZ * (std::sin(Angle) * Half.y);
+                    }
+                    const int32    Corner = (Step * 4) / kSteps;
+                    const FVector2 Signs[] = { FVector2(-1.0f, -1.0f), FVector2(1.0f, -1.0f), FVector2(1.0f, 1.0f), FVector2(-1.0f, 1.0f), FVector2(-1.0f, -1.0f) };
+                    const FVector2 Point = Math::Mix(Signs[Corner % 4], Signs[Corner % 4 + 1], FVector2(float((Step * 4) % kSteps) / float(kSteps)));
+                    return Center + AxisX * (Point.x * Half.x) + AxisZ * (Point.y * Half.y);
+                };
+                for (int32 Step = 0; Step < kSteps; ++Step)
+                {
+                    PDI->DrawLine(At(Step), At(Step + 1), Color, Thickness, false, 0.0f);
+                }
+            }
+
+            // Handles on the +X and +Z sides, which grow the box about its center.
+            bool SizeHandles(FComponentVisualizerContext& Context, FVector2& Size, const char* EditName, const FVector4& Color) const
+            {
+                bool bChanged = false;
+                const FVector3 Axes[] = { AxisX, AxisZ };
+                for (int32 Axis = 0; Axis < 2; ++Axis)
+                {
+                    const float Half = Size[Axis] * 0.5f * Scale[Axis];
+                    const FVisualizerHandleResult Result = Context.AxisHandle(uint32(Axis), Center + Axes[Axis] * Half, Axes[Axis], ScalarStyle("Drag to set the size."));
+                    if (Result.bChanged)
+                    {
+                        Context.NameEdit(EditName);
+                        Size[Axis] = Math::Max(Size[Axis] + 2.0f * Result.ScalarDelta / Scale[Axis], 1.0f);
+                        Context.MarkDirty();
+                        bChanged = true;
+                    }
+                    if (Result.bHovered || Result.bActive)
+                    {
+                        Context.Measurement(Center - Axes[Axis] * Half, Center + Axes[Axis] * Half, Color, "%.0f m", Size[Axis] * Scale[Axis]);
+                    }
+                }
+                return bChanged;
+            }
+        };
+
+        constexpr FVector4 kAreaColor(0.55f, 1.00f, 0.45f, 1.0f);
+        constexpr FVector4 kErosionColor(0.75f, 0.60f, 1.00f, 1.0f);
+    }
+
+    CStruct* CComponentVisualizer_TerrainArea::GetSupportedComponentType() const
+    {
+        return STerrainAreaComponent::StaticStruct();
+    }
+
+    void CComponentVisualizer_TerrainArea::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    {
+        const STerrainAreaComponent& Shape = Registry.Get<ECS::Read<STerrainAreaComponent>>(Entity);
+        if (Shape.Shape == ETerrainAreaShape::Spline)
+        {
+            return;
+        }
+        const FGroundBox Box(Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity).GetMatrix());
+        const FVector2 Half    = Shape.Size * 0.5f * Box.Scale;
+        const bool     bRound  = Shape.Shape == ETerrainAreaShape::Ellipse;
+        Box.Draw(PDI, Half, bRound, kAreaColor, 2.0f);
+        Box.Draw(PDI, Half + FVector2(Shape.Falloff), bRound, kAreaColor * FVector4(1.0f, 1.0f, 1.0f, 0.45f), 1.0f);
+    }
+
+    void CComponentVisualizer_TerrainArea::DrawVisualization(FComponentVisualizerContext& Context)
+    {
+        STerrainAreaComponent& Shape = Context.Get<STerrainAreaComponent>();
+        if (Shape.Shape != ETerrainAreaShape::Spline)
+        {
+            const FGroundBox Box(Context.Get<ECS::Read<SGlobalTransformComponent>>().GetMatrix());
+            Box.SizeHandles(Context, Shape.Size, "Set Terrain Area Size", kAreaColor);
+        }
+    }
+
+    CStruct* CComponentVisualizer_TerrainErosion::GetSupportedComponentType() const
+    {
+        return STerrainErosionComponent::StaticStruct();
+    }
+
+    void CComponentVisualizer_TerrainErosion::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    {
+        const STerrainErosionComponent& Shape = Registry.Get<ECS::Read<STerrainErosionComponent>>(Entity);
+        const FGroundBox Box(Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity).GetMatrix());
+        const FVector2 Half  = Shape.Size * 0.5f * Box.Scale;
+        const FVector2 Inner = Half - FVector2(Shape.Falloff);
+        Box.Draw(PDI, Half, false, kErosionColor, 2.0f);
+        if (Inner.x > 0.0f && Inner.y > 0.0f)
+        {
+            Box.Draw(PDI, Inner, false, kErosionColor * FVector4(1.0f, 1.0f, 1.0f, 0.45f), 1.0f);
+        }
+    }
+
+    void CComponentVisualizer_TerrainErosion::DrawVisualization(FComponentVisualizerContext& Context)
+    {
+        STerrainErosionComponent& Shape = Context.Get<STerrainErosionComponent>();
+        const FGroundBox Box(Context.Get<ECS::Read<SGlobalTransformComponent>>().GetMatrix());
+        Box.SizeHandles(Context, Shape.Size, "Set Terrain Erosion Size", kErosionColor);
     }
 
     CStruct* CComponentVisualizer_AudioSource::GetSupportedComponentType() const
@@ -1330,7 +1634,7 @@ namespace Lumina
         return SAudioSourceComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_AudioSource::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_AudioSource::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SAudioSourceComponent& Source = Registry.Get<SAudioSourceComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1358,7 +1662,7 @@ namespace Lumina
         return SWindBlockerComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_WindBlocker::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_WindBlocker::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         constexpr FVector4 kWindBlockerColor(0.55f, 0.85f, 1.0f, 1.0f);
 
@@ -1381,7 +1685,7 @@ namespace Lumina
         return SAudioVolumeComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_AudioVolume::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_AudioVolume::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SAudioVolumeComponent& Volume = Registry.Get<SAudioVolumeComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1391,10 +1695,10 @@ namespace Lumina
         if (Volume.Shape == EAudioVolumeShape::Sphere)
         {
             const float Radius = Volume.Radius * Math::Max(Scale.x, Math::Max(Scale.y, Scale.z));
-            PDI->DrawSphere(Transform.GetLocation(), Radius, Color, 32, 1.0f, true);
+            PDI->DrawSphere(Transform.GetLocation(), Radius, Color, 1.0f, true);
             if (Volume.BlendDistance > 0.0f && Volume.BlendDistance < Radius)
             {
-                PDI->DrawSphere(Transform.GetLocation(), Radius - Volume.BlendDistance, Color * 0.6f, 24, 1.0f, true);
+                PDI->DrawSphere(Transform.GetLocation(), Radius - Volume.BlendDistance, Color * 0.6f, 1.0f, true);
             }
             return;
         }
@@ -1421,7 +1725,7 @@ namespace Lumina
         return SProceduralAudioComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_ProceduralAudio::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_ProceduralAudio::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SProceduralAudioComponent& Source = Registry.Get<SProceduralAudioComponent>(Entity);
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
@@ -1449,7 +1753,7 @@ namespace Lumina
         return SAudioListenerComponent::StaticStruct();
     }
 
-    void CComponentVisualizer_AudioListener::Draw(IPrimitiveDrawInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
+    void CComponentVisualizer_AudioListener::Draw(FWorldDebugInterface* PDI, ECS::FRegistry& Registry, ECS::FEntity Entity)
     {
         const SGlobalTransformComponent& Transform = Registry.Get<ECS::Read<SGlobalTransformComponent>>(Entity);
 
@@ -1460,11 +1764,11 @@ namespace Lumina
 
         constexpr float EarOffset = 0.32f;
 
-        PDI->DrawSphere(Location, 0.22f, kAudioFlat, 14, 1.5f, true, 0.0f);
+        PDI->DrawSphere(Location, 0.22f, kAudioFlat, 1.5f, true, 0.0f);
         PDI->DrawArrow(Location, Forward, 1.1f, kAudioInner, 3.0f);
         PDI->DrawLine(Location - Right * EarOffset, Location + Right * EarOffset, kAudioOuter, 2.5f, true, 0.0f);
-        PDI->DrawSphere(Location + Right * EarOffset, 0.09f, kAudioOuter, 10, 2.0f, true, 0.0f);
-        PDI->DrawSphere(Location - Right * EarOffset, 0.09f, kAudioOuter, 10, 2.0f, true, 0.0f);
+        PDI->DrawSphere(Location + Right * EarOffset, 0.09f, kAudioOuter, 2.0f, true, 0.0f);
+        PDI->DrawSphere(Location - Right * EarOffset, 0.09f, kAudioOuter, 2.0f, true, 0.0f);
     }
 
     void CComponentVisualizer_AudioListener::DrawVisualization(FComponentVisualizerContext& Context)
@@ -1504,20 +1808,31 @@ namespace Lumina
         {
             const bool bHasPoint = PointIndex >= 0 && PointIndex < Spline.Points.Num();
 
-            if (bHasPoint)
-            {
-                ImGui::Text("Point %d", PointIndex);
-            }
-            else
-            {
-                ImGui::TextDisabled("Spline");
-            }
+            char Title[32];
+            char Detail[32];
+            ImFormatString(Title, sizeof(Title), bHasPoint ? "Point %d" : "Spline", PointIndex);
+            ImFormatString(Detail, sizeof(Detail), bHasPoint ? "of %d" : "%d points", Spline.Points.Num());
+            const bool bClosed = Context.PanelHeader(Title, Detail);
 
-            ImGui::SameLine();
-            ImGui::TextDisabled("of %d", Spline.Points.Num());
-            ImGui::Separator();
+            ImGui::BeginDisabled(!bHasPoint);
+            {
+                static const char* const ModeNames[] = { "Auto", "Linear", "User" };
+                int32 Mode = bHasPoint ? (int32)Spline.Points[PointIndex].TangentMode : 0;
+                if (BrushUI::Combo("Tangent", &Mode, ModeNames, IM_ARRAYSIZE(ModeNames)) && bHasPoint)
+                {
+                    Context.BeginEdit("Set Tangent Mode");
 
-            if (ImGui::SmallButton(LE_ICON_VECTOR_POINT_PLUS " Add"))
+                    Spline.Points[PointIndex].TangentMode = (ESplineTangentMode)Mode;
+                    Spline.UpdateTangents();
+
+                    Context.MarkDirty();
+                    Context.EndEdit();
+                }
+            }
+            ImGui::EndDisabled();
+
+            const float HalfWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+            if (ImGui::Button(LE_ICON_VECTOR_POINT_PLUS " Add", ImVec2(HalfWidth, 0.0f)))
             {
                 Context.BeginEdit("Add Spline Point");
 
@@ -1554,7 +1869,7 @@ namespace Lumina
 
             ImGui::SameLine();
             ImGui::BeginDisabled(!bHasPoint);
-            if (ImGui::SmallButton(LE_ICON_VECTOR_POINT_MINUS " Delete"))
+            if (ImGui::Button(LE_ICON_VECTOR_POINT_MINUS " Delete", ImVec2(HalfWidth, 0.0f)))
             {
                 Context.BeginEdit("Delete Spline Point");
 
@@ -1568,41 +1883,7 @@ namespace Lumina
             ImGui::EndDisabled();
             ImGui::SetItemTooltip("Delete the selected point (Del)");
 
-            ImGui::BeginDisabled(!bHasPoint);
-            {
-                static const char* ModeNames[] = { "Auto", "Linear", "User" };
-                int32 Mode = bHasPoint ? (int32)Spline.Points[PointIndex].TangentMode : 0;
-
-                ImGui::SetNextItemWidth(90.0f);
-                if (ImGui::Combo("Tangent", &Mode, ModeNames, IM_ARRAYSIZE(ModeNames)) && bHasPoint)
-                {
-                    Context.BeginEdit("Set Tangent Mode");
-
-                    Spline.Points[PointIndex].TangentMode = (ESplineTangentMode)Mode;
-                    Spline.UpdateTangents();
-
-                    Context.MarkDirty();
-                    Context.EndEdit();
-                }
-            }
-            ImGui::EndDisabled();
-
-            bool bClosedLoop = Spline.bClosedLoop;
-            if (ImGui::Checkbox("Closed", &bClosedLoop))
-            {
-                Context.BeginEdit("Toggle Spline Loop");
-
-                Spline.bClosedLoop = bClosedLoop;
-                Spline.UpdateTangents();
-
-                Context.MarkDirty();
-                Context.EndEdit();
-            }
-
-            ImGui::SameLine();
-            ImGui::Checkbox("Indices", &bShowPointIndices);
-
-            if (ImGui::SmallButton("Reset Tangents"))
+            if (ImGui::Button("Reset Tangents", ImVec2(-FLT_MIN, 0.0f)))
             {
                 Context.BeginEdit("Reset Spline Tangents");
 
@@ -1620,13 +1901,27 @@ namespace Lumina
             }
             ImGui::SetItemTooltip("Return every hand-authored tangent to Auto");
 
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Done"))
+            bool bClosedLoop = Spline.bClosedLoop;
+            if (ImGui::Checkbox("Closed loop", &bClosedLoop))
+            {
+                Context.BeginEdit("Toggle Spline Loop");
+
+                Spline.bClosedLoop = bClosedLoop;
+                Spline.UpdateTangents();
+
+                Context.MarkDirty();
+                Context.EndEdit();
+            }
+
+            ImGui::SameLine(HalfWidth + ImGui::GetStyle().ItemSpacing.x);
+            ImGui::Checkbox("Indices", &bShowPointIndices);
+
+            if (bClosed)
             {
                 Context.ClearSubElementSelection();
             }
 
-            ImGui::TextDisabled("Ctrl+Click the curve to insert");
+            BrushUI::Hint("Ctrl+Click the curve to insert a point.");
 
             Context.EndPanel();
         }

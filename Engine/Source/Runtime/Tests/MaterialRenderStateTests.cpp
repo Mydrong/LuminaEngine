@@ -15,7 +15,7 @@ namespace Lumina
     {
         CMaterial* MakeMaterial(EBlendMode Blend)
         {
-            CMaterial* Material = NewObject<CMaterial>();
+            CMaterial* Material = NewObjectUnowned<CMaterial>();
             if (Material != nullptr)
             {
                 Material->BlendMode = Blend;
@@ -25,7 +25,7 @@ namespace Lumina
 
         CMaterialInstance* MakeInstanceOf(CMaterialInterface* Parent)
         {
-            CMaterialInstance* Instance = NewObject<CMaterialInstance>();
+            CMaterialInstance* Instance = NewObjectUnowned<CMaterialInstance>();
             if (Instance != nullptr)
             {
                 Instance->Material = Parent;
@@ -102,6 +102,9 @@ namespace Lumina
         EXPECT_FALSE(Material->WritesDepth());
         EXPECT_FALSE(Material->IsShadowOnly());
         EXPECT_TRUE(Material->DoesCastShadows());
+        EXPECT_FALSE(Material->bKeepAuthoredNormals);
+        EXPECT_EQ((uint32)EMaterialGPUFlags::AuthoredNormals >> kMaterialShadingModelShift & kMaterialShadingModelMask, 0u)
+            << "the flag must not land in the shading model field";
     }
 
     // An instance never declares render state; it reports whatever its root compiled with.

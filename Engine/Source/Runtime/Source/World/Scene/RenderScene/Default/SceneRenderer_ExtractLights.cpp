@@ -88,7 +88,7 @@ namespace Lumina
         auto Points          = Registry.GetStorage<SPointLightComponent>();
         auto Spots           = Registry.GetStorage<SSpotLightComponent>();
         auto Areas           = Registry.GetStorage<SAreaLightComponent>();
-        auto DirectionalView = Registry.View<ECS::Read<SDirectionalLightComponent>, ECS::Without<SDisabledTag>, ECS::Without<SInheritedHiddenTag>>();
+        auto DirectionalView = Registry.View<ECS::Read<SDirectionalLightComponent>, ECS::Without<SInheritedDisabledTag>, ECS::Without<SInheritedHiddenTag>>();
 
         #if USING(WITH_EDITOR)
         bRecordLightIcons = !World->IsGameWorld();
@@ -187,7 +187,7 @@ namespace Lumina
         auto Transforms = Registry.GetStorage<SGlobalTransformComponent>();
         auto Gather = [&]<typename T>(ESceneLightKind Kind, T*)
         {
-            Registry.View<ECS::Read<T>, ECS::Without<SDisabledTag>>().ForEach([&](ECS::FEntity Entity, const T& Light)
+            Registry.View<ECS::Read<T>, ECS::Without<SInheritedDisabledTag>>().ForEach([&](ECS::FEntity Entity, const T& Light)
             {
                 if (const SGlobalTransformComponent* Transform = Transforms.TryGetUntracked(Entity))
                 {
@@ -415,7 +415,7 @@ namespace Lumina
 
         // The last one, as ExtractEnvironment takes it.
         const SEnvironmentComponent* Env = nullptr;
-        Registry.View<ECS::Read<SEnvironmentComponent>, ECS::Without<SDisabledTag>>().ForEach([&Env](const SEnvironmentComponent& Candidate)
+        Registry.View<ECS::Read<SEnvironmentComponent>, ECS::Without<SInheritedDisabledTag>>().ForEach([&Env](const SEnvironmentComponent& Candidate)
         {
             Env = &Candidate;
         });
@@ -512,7 +512,7 @@ namespace Lumina
             Request.Material   = PointLight.LightFunctionMaterial.Get();
             Request.LightIndex = Lights;
             Request.Type       = ELightFlags::Point;
-            Request.Position   = Position;
+            Request.Position   = ExtractFrame->Origin.ToRender(Position);
         }
 
         if (PointLight.bCastShadows && bInCamera)
@@ -529,7 +529,7 @@ namespace Lumina
                 Req.Type             = ELightType::Point;
                 Req.DesiredPixels    = (uint32)((Radius / Math::Max(Dist, 0.01f)) * ResolutionScale);
                 Req.DistanceToCamera = Dist;
-                Req.Position         = Position;
+                Req.Position         = ExtractFrame->Origin.ToRender(Position);
                 Req.Direction        = FVector3(0.0f);
                 Req.Up               = FVector3(0.0f);
                 Req.Attenuation      = Radius;
@@ -584,7 +584,7 @@ namespace Lumina
             Request.Material        = SpotLight.LightFunctionMaterial.Get();
             Request.LightIndex      = Lights;
             Request.Type            = ELightFlags::Spot;
-            Request.Position        = Position;
+            Request.Position        = ExtractFrame->Origin.ToRender(Position);
             Request.Forward         = Forward;
             Request.Right           = Right;
             Request.Up              = Math::Cross(Right, Forward);
@@ -602,7 +602,7 @@ namespace Lumina
             Req.Type             = ELightType::Spot;
             Req.DesiredPixels    = (uint32)((Radius / Math::Max(Dist, 0.01f)) * ResolutionScale);
             Req.DistanceToCamera = Dist;
-            Req.Position         = Position;
+            Req.Position         = ExtractFrame->Origin.ToRender(Position);
             // The shadow camera looks along the aim, which is where the spot lights.
             Req.Direction        = UpdatedForward;
             Req.Up               = UpdatedUp;
@@ -659,7 +659,7 @@ namespace Lumina
                 Req.Type             = ELightType::Point;
                 Req.DesiredPixels    = (uint32)((Radius / Math::Max(Dist, 0.01f)) * ResolutionScale);
                 Req.DistanceToCamera = Dist;
-                Req.Position         = Position;
+                Req.Position         = ExtractFrame->Origin.ToRender(Position);
                 Req.Attenuation      = Radius;
             }
         }
@@ -697,10 +697,10 @@ namespace Lumina
         const bool bLightMoved = !Placement.bPlaced || Math::Length(LightDir - Placement.LightDir) > 1e-6f;
         const bool bPoolMoved  = Placement.PoolPages != RoundedPool;
         const float MinHalfDepth = Math::Max(DirectionalLight.ShadowCasterReach, 1.0f);
-        const FVector3 Camera = ViewVolume.GetViewPosition();
+        const FVector3 Camera = Frame.RenderView.GetViewPosition();
         for (int32 Level = 0; Level < (int32)VSM_MAX_LEVELS; ++Level)
         {
-            const SunShadow::FVirtualShadowLevelBox Box = SunShadow::MakeVirtualShadowLevel(Camera, Level, MinHalfDepth, LightDir, ShadowUp);
+            const SunShadow::FVirtualShadowLevelBox Box = SunShadow::MakeVirtualShadowLevel(Camera, Level, MinHalfDepth, LightDir, ShadowUp, Frame.Origin.Value);
             FVirtualShadowLevelGPU& GPU = Virtual.Levels[Level];
             GPU.ViewProjection = Box.ViewProjection;
             GPU.PageOrigin     = Box.PageOrigin;
@@ -849,7 +849,7 @@ namespace Lumina
 
         // A hard edge needs only the center tap, so a blur of zero drops the rest.
         const FShadowFilter Filter = GetShadowFilter();
-        SunFarShadow.ContactSteps  = DirectionalLight.bCastShadows && DirectionalLight.bContactShadows ? Filter.ContactSteps : 0u;
+        SunFarShadow.ContactSteps  = DirectionalLight.bContactShadows ? Filter.ContactSteps : 0u;
         SunFarShadow.ContactLength = Math::Clamp(DirectionalLight.ContactShadowLength, 0.01f, 2.0f);
 
         LightData.SunShadow = FSunShadowParams

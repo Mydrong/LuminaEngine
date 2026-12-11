@@ -7,8 +7,7 @@ namespace Lumina
 {
     class CObjectBase;
 
-    template<typename T>
-    requires (!std::is_same_v<T, CObjectBase>)
+    template<Concept::IsACObject T>
     class TObjectIterator
     {
     public:
@@ -19,7 +18,8 @@ namespace Lumina
         {
             ForEachObject([&](CObjectBase* Object, int32)
             {
-                if (!Object)
+                // Waiting on the destroy drain reads as gone, matching FindObject.
+                if (!Object || Object->HasAnyFlag(OF_MarkedDestroy))
                 {
                     return;
                 }

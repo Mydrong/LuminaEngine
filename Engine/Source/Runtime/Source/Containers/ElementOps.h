@@ -7,6 +7,7 @@
 #include "ContainerTraits.h"
 #include "Memory/Construct.h"
 #include "Memory/Memcpy.h"
+#include "Memory/Memory.h"
 
 namespace Lumina::ElementOps
 {
@@ -142,25 +143,6 @@ namespace Lumina::ElementOps
             {
                 Dest[Index] = Src[Index];
             }
-        }
-    }
-
-    /** Exchanges two elements; a trivially relocatable one swaps as bytes instead of running its move members three times. */
-    template <typename T>
-    FORCEINLINE void SwapElements(T& A, T& B)
-    {
-        if constexpr (TIsTriviallyRelocatable_V<T>)
-        {
-            alignas(T) unsigned char Staged[sizeof(T)];
-            std::memcpy(Staged, static_cast<void*>(&A), sizeof(T));
-            std::memcpy(static_cast<void*>(&A), static_cast<const void*>(&B), sizeof(T));
-            std::memcpy(static_cast<void*>(&B), Staged, sizeof(T));
-        }
-        else
-        {
-            T Staged(std::move(A));
-            A = std::move(B);
-            B = std::move(Staged);
         }
     }
 

@@ -194,10 +194,9 @@ namespace Lumina
             const FWindParams& Wind = Weather.State.Params.Wind;
             Globals.WindDirection = FVector4(Wind.Direction.x, Wind.Direction.y, Math::Max(Wind.Speed, 0.0f), Math::Max(Wind.Gustiness, 0.0f));
             Globals.WindGust      = FVector4((float)std::fmod(Weather.State.GustTime, kGustPhaseWrap), Math::Max(Wind.GustFrequency, 0.0f), 0.0f, 0.0f);
-            if (!RenderFrame->WindBlockers.IsEmpty())
-            {
-                Globals.WindBlockers = RHI::CopyTransientArray(RenderFrame->WindBlockers.GetData(), RenderFrame->WindBlockers.Num());
-            }
+            Globals.WindBlockers = RenderFrame->WindBlockers.IsEmpty()
+                ? WindBlockerRecords.Table
+                : RHI::TGPUSpan<FWindBlockerGPU>(RHI::CopyTransientArray(RenderFrame->WindBlockers.GetData(), RenderFrame->WindBlockers.Num()));
         }
 
         const bool bInteraction = Interaction.bField || !Interaction.InteractorRecords.IsEmpty();
@@ -214,7 +213,7 @@ namespace Lumina
             const bool bOcclusion = Weather.OcclusionCullView != Constants::kIndexNoneU32;
             if (bOcclusion && (!RainOcclusionImage.IsValid() || RainOcclusionImage.GetSizeX() != Weather.OcclusionResolution))
             {
-                RetireSceneImage(RainOcclusionImage);
+                RainOcclusionImage.Release();
 
                 RHI::FTextureDesc Desc;
                 Desc.Type      = RHI::ETextureType::Tex2D;
@@ -268,7 +267,7 @@ namespace Lumina
                 {
                     continue;
                 }
-                RetireSceneImage(Image);
+                Image.Release();
 
                 RHI::FTextureDesc Desc;
                 Desc.Type      = RHI::ETextureType::Tex2D;
@@ -685,9 +684,9 @@ namespace Lumina
             return;
         }
 
-        RetireSceneImage(RainOcclusionImage);
-        RetireSceneImage(WeatherFieldImages[0]);
-        RetireSceneImage(WeatherFieldImages[1]);
+        RainOcclusionImage.Release();
+        WeatherFieldImages[0].Release();
+        WeatherFieldImages[1].Release();
         RainVisibleBuffer.Release();
         RainArgsBuffer.Release();
         RainSplashBuffer.Release();

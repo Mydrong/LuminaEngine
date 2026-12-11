@@ -9,14 +9,13 @@
 #include "Core/Delegates/Delegate.h"
 #include "Memory/Allocators/Allocator.h"
 #include "Memory/SmartPtr.h"
-#include "Renderer/ImmediateLineRenderer.h"
+#include "Renderer/DebugDrawRenderer.h"
 #include "Renderer/RHI.h"
 #include "Renderer/RHICore.h"
 #include "Core/Threading/Thread.h"
 #include "Renderer/Vertex.h"
 #include "Containers/Optional.h"
 #include "TaskSystem/TaskSystem.h"
-#include "World/Entity/Components/LineBatcherComponent.h"
 #include "World/Entity/Components/TextComponent.h"
 #include "World/Scene/RenderScene/EnvironmentRenderTypes.h"
 #include "World/Scene/RenderScene/MeshDrawCommand.h"
@@ -29,6 +28,7 @@
 #include "World/Scene/RenderScene/ScenePrimitiveSet.h"
 #include "World/Scene/RenderScene/SceneLightSet.h"
 #include "World/Scene/RenderScene/Default/GpuPoseEvaluation.h"
+#include "World/Scene/RenderScene/Default/SceneRecordSources.h"
 #include "World/Scene/RenderScene/Default/SunShadowCache.h"
 #include "World/Scene/RenderScene/Default/WorldDistanceField.h"
 #include "World/Scene/RenderScene/TerrainPages.h"
@@ -40,6 +40,7 @@
 #include "Core/Threading/Sync.h"
 #include "World/Entity/Components/PostProcessSettings.h"
 #include "World/Entity/Components/CloudComponent.h"
+#include "World/Entity/Components/WaterComponent.h"
 #include "World/Entity/Components/ViewCaptureComponent.h"
 #include "World/Entity/Systems/WeatherState.h"
 
@@ -47,8 +48,6 @@ namespace Lumina
 {
     class CMesh;
     enum class EAntiAliasingMethod : uint8;
-    struct FLineBatcherComponent;
-    struct FTriangleBatcherComponent;
     struct SDirectionalLightComponent;
     struct SSpotLightComponent;
     struct SPointLightComponent;
@@ -430,8 +429,15 @@ namespace Lumina
                 bool Has(ECaptureFeature Feature) const { return ((uint32)Features & (uint32)Feature) != 0u; }
             };
 
+            // World space, for the extract's own culling and picks against the scene.
             FViewVolume                      ViewVolume = {};
+            // The same camera in render space, which is what every matrix sent to the GPU is built from.
+            FViewVolume                      RenderView = {};
+            FRenderOrigin                    Origin = {};
+            // Added to a render space position kept from last frame to bring it into this frame's, zero unless the origin moved.
+            FVector3                         OriginShift = FVector3(0.0f);
             FViewLayerSettings               ViewLayers = {};
+            // World space like ViewVolume.
             FFrustum                         CameraFrustum = {};
             FSceneGlobalData                 SceneGlobalData = {};
             float                            CachedWorldDeltaTime = 0.0f;
@@ -441,7 +447,7 @@ namespace Lumina
             {
                 uint32              MaterialIndex;
                 FShaderH DeferredShader;
-                // Bit 0 when a static instance binds this material, bit 1 when a skinned one does.
+                // EVertexKinds of the instances that bind this material.
                 uint8               InstanceKinds = 0;
             };
 
@@ -606,21 +612,13 @@ namespace Lumina
 
             struct FPrimitives
             {
-                TVector<FSimpleElementVertex>    SimpleVertices;
-                TVector<FLineBatch>              LineBatches;
-
-                FImmediateLineRenderer::FDrawRange ImmediateLines[FImmediateLineRenderer::NumChannels];
-
-                TVector<FSimpleElementVertex>    SolidVertices;
-                TVector<FSolidBatch>             SolidBatches;
+                FDebugDrawRenderer::FFrame       DebugDraw;
                 TVector<FBillboardInstance>      BillboardInstances;
-                TVector<FGPUDecal>               DecalExtracts;
+                float                            DecalWorldTime = 0.0f;
                 TVector<FDecalBatch>             DecalBatches;
                 TVector<FWidgetInstance>         WidgetInstances;
-                TVector<FGPUGlyph>               GlyphInstances;
                 TVector<FTextBatch>              TextBatches;
 
-                TVector<FGPUSprite>              SpriteInstances;
                 TVector<FSpriteBatch>            SpriteBatches;
 
                 TVector<FGPUGlyph>               DebugTextGlyphs;
@@ -650,8 +648,10 @@ namespace Lumina
                 // Weather wind drift added on top of the cloud component's own.
                 FVector2                         CloudWindOffset      = FVector2(0.0f);
 
-                TVector<FGPUFogVolume>           FogVolumes;
                 uint32                           FarShaftSteps        = 0;
+                // How much of the scene light the fog scatters out comes back as a glow, and how far that glow spreads.
+                float                            ScreenScatterIntensity = 0.0f;
+                float                            ScreenScatterRadius    = 0.0f;
                 // Any local light this frame scatters through fog, which is what the froxel inject walks cluster lists for.
                 bool                             bLocalVolumetricLights = false;
                 float                            FarShaftDistance     = 4000.0f;
@@ -717,7 +717,7 @@ namespace Lumina
                 // The flow was idle or its window changed shape, so its images are cleared before this frame's steps.
                 bool                             bReset                   = false;
                 uint32                           Steps                    = 0;
-                uint32                           JacobiIterations         = 0;
+                TVector<FGPUGroundFogForce>      Forces;
                 // State images the first step reads and the last step writes.
                 uint32                           InputParity              = 0;
                 uint32                           OutputParity             = 0;
@@ -812,8 +812,6 @@ namespace Lumina
                 TVector<ECS::FEntity>            LiveTerrainEntities;
                 TVector<FParticleExtract>        ParticleExtracts;
                 TVector<ECS::FEntity>            LiveParticleEntities;
-                TVector<FParticleShapeGPU>       ParticleAttractors;
-                TVector<FParticleShapeGPU>       ParticleColliders;
                 TVector<FTexturePaintOp>         PaintOps;
                 TVector<FVirtualTextureExtract>  VirtualTextures;
 
@@ -825,7 +823,8 @@ namespace Lumina
 
             struct FWater
             {
-                TVector<FGPUWater>               Surfaces;
+                // One per retained water body, in table order.
+                TVector<uint32>                  GridResolutions;
                 bool                             bUnderwaterActive = false;
                 FWaterUnderwaterParams           Underwater = {};
             } Water;
@@ -866,6 +865,7 @@ namespace Lumina
             FogShaftDepth,
             GroundFog,
             GroundFogDepth,
+            GroundFogRaw,
             DepthAttachment,
             DepthPyramid,
             Picker,
@@ -889,6 +889,8 @@ namespace Lumina
             DBufferD,
             AdaptedLuminance,
             FroxelScatter,
+            // Last frame's scatter volume, swapped with FroxelScatter each frame the fog accumulates.
+            FroxelScatterHistory,
             FroxelIntegrated,
             AerialInScatter,
             AerialTransmittance,
@@ -929,6 +931,7 @@ namespace Lumina
             ParticleSystemIcon,
             AudioSourceIcon,
             AudioListenerIcon,
+            TerrainModifierIcon,
             #endif
 
             Num,
@@ -965,6 +968,9 @@ namespace Lumina
             uint32                                          CloudFrame = 0;
             bool                                            bCloudHistoryValid = false;
             FVector2                                        CloudHistoryWindOffset = FVector2(0.0f);
+            // Steps the froxel fog's sample jitter, and whether last frame's scatter volume is worth reprojecting.
+            uint32                                          FroxelFrame = 0;
+            bool                                            bFroxelHistoryValid = false;
             RHI::EQueueType                                 CloudNoiseQueue  = RHI::EQueueType::Graphics;
             // This view's depth-sorted visible lights, their tile masks and the grid the light cull writes.
             FSceneBuffer                                    ViewLightBuffer     = FSceneBuffer("View.Lights", kSceneBufferGrowth);
@@ -1002,10 +1008,9 @@ namespace Lumina
         int32 GetCaptureDisplayResourceID(int32 Handle) const override;
 
         void DrawBillboard(int32 ResourceID, const FVector3& Location, float Scale) override;
-        void DrawLine(const FVector3& Start, const FVector3& End, const FVector4& Color, float Thickness, bool bDepthTest, float Duration) override { }
 
-        FImmediateLineRenderer* GetImmediateLines() override { return &ImmediateLines; }
-        void BeginImmediateLines() override { ImmediateLines.BeginFrame(); }
+        FDebugDrawRenderer* GetDebugDraw() override { return &DebugDraw; }
+        void BeginDebugDraw() override { DebugDraw.BeginFrame(); }
 
         RHI::FGPUAllocation GetPreSkinnedVerticesBuffer() const { return PreSkinnedVerticesBuffer; }
         const FSceneImage& GetNamedImage(ENamedImage Image) const { return CurrentView ? CurrentView->Images[(int)Image] : NamedImages[(int)Image]; }
@@ -1297,8 +1302,8 @@ namespace Lumina
         void ParticleShadowCasters(RHI::FCmdListH CL, int32 SunShadowDataIndex, uint32 FirstLevel, uint32 LastLevel);
 
         // Exact-size free lists, so effects that come and go reuse their buffers instead of reallocating.
-        RHI::FGPUAllocation AcquireParticleBuffer(uint64 Size, const char* DebugName);
-        void ReleaseParticleBuffer(RHI::FGPUAllocation& Allocation, uint64 Size);
+        RHI::FUniqueGPUAllocation AcquireParticleBuffer(uint64 Size, const char* DebugName);
+        void ReleaseParticleBuffer(RHI::FUniqueGPUAllocation& Allocation, uint64 Size);
         void ReleaseParticleState(FParticleGPUState& State);
         bool EnsureParticleBuffers(RHI::FCmdListH CL, const FFrameData::FParticleExtract& Item, FParticleGPUState& State);
         bool IsParticleEmitterCulled(const FFrameData::FParticleExtract& Item, bool bForDraw) const;
@@ -1311,7 +1316,7 @@ namespace Lumina
         bool IsTerrainInView(const FFrameData::FTerrainExtract& Terrain) const;
 
         void GrassScatterPass(RHI::FCmdListH CL);
-        void RetireGrassBlades(RHI::FCmdListH CL);
+        void RetireGrassBlades(RHI::FCmdListH CL, bool bSnapshotMotion);
         // Draws every terrain in view into the open VisBuffer pass, one indirect draw per terrain.
         void DrawTerrainVisBuffer(RHI::FCmdListH CL, EFormat VisFormat);
         // Fills the frame's terrain record table once the terrain buffers for this frame exist.
@@ -1379,6 +1384,8 @@ namespace Lumina
         bool VolumetricCloudPass(RHI::FCmdListH CL);
         // One HDR read-modify-write for every term the three passes above produced a volume for.
         void FogShaftPass(RHI::FCmdListH CL);
+        // Blurs the scene light the fog scatters out of the view, which the composite adds back as a glow around its source.
+        void FogScatterPass(RHI::FCmdListH CL);
         void AtmosphereCompositePass(RHI::FCmdListH CL);
         void ScreenSpaceReflectionsPass(RHI::FCmdListH CL);
         struct FSSRParams
@@ -1410,10 +1417,13 @@ namespace Lumina
         void IrradianceConvolutionPass(RHI::FCmdListH CL);
         void PrefilterEnvMapPass(RHI::FCmdListH CL);
         void DispatchPrefilterMips(RHI::FCmdListH CL, const FSceneImage& Source, const FSceneImage& Target, uint32 DstLayerOffset);
-        void BatchedLineDraw(RHI::FCmdListH CL);
-        void BatchedTriangleDraw(RHI::FCmdListH CL);
+        void DebugDrawPass(RHI::FCmdListH CL);
         void DepthOfFieldPass(RHI::FCmdListH CL);
         void BloomPass(RHI::FCmdListH CL);
+        // Levels of a half resolution chain worth blurring, which stops before the mips get too small to filter.
+        static uint32 GetBlurChainMipCount(const FSceneImage& Chain);
+        // Filters mip 0 of a chain down NumMips levels and back up, adding each coarser level or crossfading toward it.
+        void BlurMipChain(RHI::FCmdListH CL, const FSceneImage& Chain, uint32 NumMips, float Scatter, bool bBlend, uint32 TopMip = 0);
         void AutoExposurePass(RHI::FCmdListH CL);
         void UpscalePass(RHI::FCmdListH CL);
         void SpatialUpscalePass(RHI::FCmdListH CL);
@@ -1426,7 +1436,7 @@ namespace Lumina
         void TemporalResolvePass(RHI::FCmdListH CL);
         void TemporalAAPass(RHI::FCmdListH CL, const FUpscaleInputs& Inputs);
         // Grass slots hold different blades every frame, so their past is this frame's own pose and they report camera motion only.
-        void SnapshotGrassMotionState(RHI::FCmdListH CL);
+        void GatherGrassMotionCopies(TVector<RHI::FBufferCopy>& OutCopies);
         #if !defined(LE_SHIPPING)
         void VelocityDebugPass(RHI::FCmdListH CL);
         #endif
@@ -1466,7 +1476,6 @@ namespace Lumina
 
         void PrepareGatherScratch(FFrameData& Frame);
         void ScheduleSkinnedGather(ECS::FRegistry& Registry);
-        void ScheduleLineBatching(ECS::FRegistry& Registry);
 
         // Each Schedule* builds its views on the main thread and spawns the tasks that use them; the templates take those views.
         void SchedulePrimitiveExtracts(ECS::FRegistry& Registry, FFrameData& Frame);
@@ -1475,20 +1484,20 @@ namespace Lumina
         void ScheduleParticleExtract(ECS::FRegistry& Registry, FFrameData& Frame);
         void ScheduleFogExtract(ECS::FRegistry& Registry, FFrameData& Frame);
 
-        void ExtractBatchedTriangles(const auto& TriangleBatcherView);
         void ExtractWidgets(FFrameData& Frame, const auto& WidgetView, const auto& Transforms);
-        void ExtractText(FFrameData& Frame, const auto& TextView, const auto& Transforms, bool bTextMayHaveChanged);
-        void ExtractSprites(FFrameData& Frame, const auto& SpriteView, const auto& Transforms);
-        void ExtractBillboards(FFrameData& Frame, const auto& BillboardView, const auto& Transforms);
+        void ExtractText(FFrameData& Frame);
+        void ExtractSprites(FFrameData& Frame);
+        void ExtractBillboards(FFrameData& Frame);
         void ExtractEditorIcons(FFrameData& Frame, const auto& Transforms, const auto& CameraView, const auto& CharacterView,
-                                const auto& SkyLightView, const auto& ParticleView, const auto& AudioSourceView, const auto& AudioListenerView);
+                                const auto& SkyLightView, const auto& ParticleView, const auto& AudioSourceView, const auto& AudioListenerView,
+                                const auto& TerrainView, const auto&... TerrainModifierViews);
         void ExtractSelection(FFrameData& Frame, const auto& SelectedView);
         void ExtractTerrain(FFrameData& Frame, const auto& TerrainView, const auto& Transforms);
-        void ExtractParticleFields(FFrameData& Frame, const auto& AttractorView, const auto& ColliderView, const auto& Transforms);
+        void ExtractParticleFields(FFrameData& Frame);
         void ExtractParticles(FFrameData& Frame, const auto& ParticleView, const auto& Transforms);
-        void ExtractDecals(FFrameData& Frame, const auto& DecalView, const auto& Transforms);
-        void ExtractWater(FFrameData& Frame, const auto& WaterView, const auto& Transforms);
-        void ExtractFog(FFrameData& Frame, const auto& CloudView, const auto& FogView, const auto& FogVolumeView, const auto& Transforms);
+        void ExtractDecals(FFrameData& Frame);
+        void ExtractWater(FFrameData& Frame);
+        void ExtractFog(FFrameData& Frame, const auto& CloudView, const auto& FogView, const auto& Transforms);
         void ExtractDebugText(FFrameData& Frame);
 
         // Serial after the light tasks; the skylight reads the sun the directional pass resolved.
@@ -1635,11 +1644,6 @@ namespace Lumina
         void UpdateWorldDistanceField(FFrameData& Frame);
         bool HasCustomDepthPrimitives() const { return ScenePrimitives.GetCustomDepthPrimitiveCount() > 0u; }
         
-        uint32 PrepareBatchedLines(FLineBatcherComponent& Batcher);
-        void   BatchLineChunks(const Jobs::FRange& Range);
-        void   FinalizeBatchedLines(FLineBatcherComponent& Batcher);
-        void   ProcessBatchedTriangles(FTriangleBatcherComponent& Batcher);
-
         void BuildLightRelevanceVolumes();
 
         // Every volume that shades from the shared light buffer, so a light rejected here reaches nothing; bInCamera skips the camera's own test.
@@ -1656,7 +1660,7 @@ namespace Lumina
             uint8           SampleCount = 1;
             EFormat         DepthFormat = EFormat::UNKNOWN;
             bool            bVisBufferMasked = false;        // VISBUFFER_MASKED spec constant (id 4): VisBuffer geometry emits interpolants
-            uint8           SkinnedMode = 2;                 // SPEC_SKINNED spec constant (id 5): 0=static, 1=skinned, 2=dynamic (runtime branch)
+            uint8           VertexFormat = VERTEX_FORMAT_ANY; // SPEC_VERTEX_FORMAT spec constant (id 5)
             uint8           TriCullMode = 0;
             uint8           SkyMode = (uint8)GSkyMode_Runtime;   // SPEC_SKY_MODE spec constant (id 8)
             TInlineVector<RHI::FColorTarget, 4> ColorTargets;
@@ -1733,7 +1737,7 @@ namespace Lumina
                 const FMeshDrawCommand& Batch = DrawCommands[Idx];
 
                 FGraphicsPipelineKey Key;
-                Key.SkinnedMode = SelectSkinnedMode(Batch);
+                Key.VertexFormat = SelectVertexFormat(Batch);
 
                 if (!Setup(Key, Batch))
                 {
@@ -1866,7 +1870,6 @@ namespace Lumina
                            bool bPreserveContents = false, uint64 RewrittenBytes = 0);
 
         // Freed when this slot's previous GPU work has completed.
-        void DeferFree(const RHI::FGPUAllocation& Allocation);
     
     private:
         
@@ -1887,6 +1890,10 @@ namespace Lumina
             bool               bValid           = false;
         };
         FFrozenCull FrozenCull;
+
+        FRenderOrigin RenderOrigin;
+        // Picks this frame's origin and brings what last frame left behind into its space.
+        void FollowRenderOrigin(FFrameData& Frame);
         
         FSceneBuffer PreSkinnedVerticesBuffer { "Cull.PreSkinnedVertices", 1.2f };
         FSceneBuffer PreSkinnedPrevPositionsBuffer { "Cull.PreSkinnedPrevPositions", 1.2f };
@@ -2056,6 +2063,8 @@ namespace Lumina
             uint32 FogShaftDepthIndex       = Constants::kIndexNoneU32;
             uint32 GroundFogIndex           = Constants::kIndexNoneU32;
             uint32 GroundFogDepthIndex      = Constants::kIndexNoneU32;
+            uint32 FogScatterIndex          = Constants::kIndexNoneU32;
+            float  FogScatterIntensity      = 0.0f;
         };
         FAtmosphereTerms                        AtmosphereTerms = {};
         
@@ -2096,8 +2105,8 @@ namespace Lumina
         void CollectStreamingFeedback(RHI::FCmdListH CL);
         void PublishStreamingFeedback();
 
-        RHI::FGPUAllocation                                        StreamingFeedbackBuffer;
-        TArray<RHI::FGPUAllocation, RHI::kFramesInFlight>          StreamingFeedbackReadback = {};
+        RHI::FUniqueGPUAllocation                                        StreamingFeedbackBuffer;
+        TArray<RHI::FUniqueGPUAllocation, RHI::kFramesInFlight>          StreamingFeedbackReadback = {};
         /// Frame the slot was written on, so a slot is only read once its copy has certainly landed.
         TArray<uint64, RHI::kFramesInFlight>                StreamingFeedbackStamp = {};
         uint32                                              StreamingFeedbackSlots = 0;
@@ -2187,7 +2196,7 @@ namespace Lumina
         // The sun's static shadow casters among the points as (level, point) words, and the strip draw that reads them.
         FSceneBuffer ImpostorShadowList { "Impostor.ShadowList", 1.25f };
         FSceneBuffer ImpostorShadowArgs { "Impostor.ShadowArgs", 1.0f };
-        TArray<RHI::FGPUAllocation, RHI::kFramesInFlight> ImpostorShadowReadback = {};
+        TArray<RHI::FUniqueGPUAllocation, RHI::kFramesInFlight> ImpostorShadowReadback = {};
         uint32 ImpostorShadowCapacity = 0;
         // The most casters a frame asked for, which the list grows toward.
         uint32 ImpostorShadowDemand = 0;
@@ -2201,7 +2210,7 @@ namespace Lumina
         TVector<FUIntVector2>                      LastBoneUploadRanges;
         RHI::FGPUAllocation GetBoneArena() const { return BoneArenaRing[CurrentFrameSlot]; }
         // Snapshots taken before each frame's incremental uploads land, so motion vectors have a past.
-        RHI::FGPUAllocation                                        PrevRetainedTransformBuffer;
+        RHI::FUniqueGPUAllocation                                        PrevRetainedTransformBuffer;
         bool                                                bPrevMotionStateValid = false;
         TVector<FUIntVector2>                               MotionGrassRangeScratch;
         void SnapshotMotionState(RHI::FCmdListH CL);
@@ -2315,7 +2324,7 @@ namespace Lumina
             uint32       ComputeRasterDebugWords = 0u;
             FSceneImage  Pool;
             // The counters a frame ended with, read back once its slot comes around again.
-            TArray<RHI::FGPUAllocation, RHI::kFramesInFlight> StatsReadback = {};
+            TArray<RHI::FUniqueGPUAllocation, RHI::kFramesInFlight> StatsReadback = {};
             uint32       PoolPages = 0u;
             bool         bInitialized = false;
             // Set when the buffers are new, so the page pass empties the table and fills the free stack first.
@@ -2449,10 +2458,7 @@ namespace Lumina
         {
             FSceneImage Flow[2];
             FSceneImage Fill[2];
-            FSceneImage Pressure[2];
-            FSceneImage DivCurl;
             FSceneImage Obstacles;
-            uint32      PressureParity = 0;
             // Kept by the extract, which decides each frame's steps and window ahead of the render.
             uint32      Parity         = 0;
             float       Accumulator    = 0.0f;
@@ -2518,7 +2524,7 @@ namespace Lumina
 
         static constexpr uint32                             kCloudNoiseSize = 128;
 
-        TArray<RHI::FGPUAllocation, RHI::kFramesInFlight>   MeshletBoundReadback = {};
+        TArray<RHI::FUniqueGPUAllocation, RHI::kFramesInFlight>   MeshletBoundReadback = {};
         uint32                                              LastDrawListRequired = 0;
         // The largest camera view's draws, which its own visibility ID range bounds.
         uint32                                              LastVisIDRequired = 0;
@@ -2594,6 +2600,7 @@ namespace Lumina
         FSceneImage                             TerrainHeightAtlas;
         FSceneImage                             TerrainNormalAtlas;
         FSceneImage                             TerrainWeightAtlas;
+        FSceneImage                             TerrainHighWeightAtlas;
 
         // One scatter cursor per (terrain, species position); each records the block it last scattered into, so a reshuffle retires stale blades.
         THashMap<ECS::FEntity, TVector<FGrassGPUState>> GrassGPUStates;
@@ -2622,7 +2629,7 @@ namespace Lumina
         // One frame slot's copies of the collision lists of emitters that report them, read once the slot comes round again.
         struct FParticleCollisionReadback
         {
-            RHI::FGPUAllocation               Buffer = {};
+            RHI::FUniqueGPUAllocation               Buffer = {};
             TVector<FParticleCollisionSource> Sources;
         };
         TArray<FParticleCollisionReadback, RHI::kFramesInFlight> ParticleCollisionReadback = {};
@@ -2634,7 +2641,7 @@ namespace Lumina
         // One frame slot's copies of the grids of emitters that read theirs back, laid out one after another in Buffer.
         struct FParticleGridReadback
         {
-            RHI::FGPUAllocation             Buffer = {};
+            RHI::FUniqueGPUAllocation             Buffer = {};
             TVector<FParticleGridSnapshot>  Layouts;
             TVector<RHI::GPUPtr>            Grids;
             TVector<ECS::FEntity>           Owners;
@@ -2643,7 +2650,7 @@ namespace Lumina
         THashMap<ECS::FEntity, TVector<FParticleGridSnapshot>> ParticleGridResults;
         void ReadParticleGrids();
         void CopyParticleGrids(RHI::FCmdListH CL);
-        THashMap<uint64, TVector<RHI::FGPUAllocation>>    ParticleBufferPool;
+        THashMap<uint64, TVector<RHI::FUniqueGPUAllocation>>    ParticleBufferPool;
         uint64                                            ParticlePoolBytes = 0;
         // Set once a pooled buffer is handed out this frame, since its previous frame's reads need a barrier before the clear.
         bool                                              bParticlePoolReuseBarrierIssued = false;
@@ -2670,7 +2677,7 @@ namespace Lumina
             uint8           Wave = 0;
         };
         // Spawn counters for every batched emitter, so one fill clears them all.
-        RHI::FGPUAllocation                               ParticleCounterArena = {};
+        RHI::FUniqueGPUAllocation                               ParticleCounterArena = {};
         uint32                                            ParticleCounterArenaSlots = 0;
         uint32                                            ParticleCounterSlotsUsed = 0;
         // Per-emitter sort arguments gathered for the single compact sort dispatch. Reused each frame.
@@ -2691,7 +2698,7 @@ namespace Lumina
         TVector<uint8>                                    ParticleDrawArgSources;
         TVector<uint32>                                   ParticleShadowVertexCounts;
         // Every particle draw's indirect arguments back to back, gathered on the GPU each frame.
-        RHI::FGPUAllocation                               ParticleDrawArgsArena = {};
+        RHI::FUniqueGPUAllocation                               ParticleDrawArgsArena = {};
         uint32                                            ParticleDrawArgsArenaSlots = 0;
         // Single-step emitters with no parent run back to back; the rest keep a barrier around every step. Reused each frame.
         TVector<FParticleSimStep>                         ParticleBatchedSteps;
@@ -2710,6 +2717,83 @@ namespace Lumina
 
         FScenePrimitiveSet                      ScenePrimitives;
         FSceneLightSet                          LightSet;
+
+        // A table kept on the GPU, where a frame sends only the entries that changed.
+        template<typename TGPURecord>
+        struct TRetainedTable
+        {
+            explicit TRetainedTable(const char* Name) : Buffer(Name, kSceneBufferGrowth) {}
+
+            FSceneBuffer                   Buffer;
+            TSceneRecordUpload<TGPURecord> Upload;
+            RHI::TGPUSpan<TGPURecord>      Table;
+            std::atomic<bool>              bLost{false};
+        };
+
+        // One entity type kept in such a table, fed by the records its sync found changed.
+        template<typename TSource>
+        struct TRetainedRecords : TRetainedTable<typename TSource::FGPURecord>
+        {
+            TRetainedRecords() : TRetainedTable<typename TSource::FGPURecord>(TSource::kBufferName) {}
+
+            TSceneEntitySet<TSource> Set;
+            // The origin the GPU copy was written against, so a move sends every record again.
+            FVector3                 SentOrigin = FVector3(0.0f);
+        };
+
+        template<typename TSource>
+        void SyncRecords(TRetainedRecords<TSource>& Records, FSceneRecordContext& Context, const FFrameData& Frame)
+        {
+            Records.Set.Sync(Context);
+            if (Records.bLost.exchange(false, std::memory_order_acq_rel) || Records.SentOrigin != Frame.Origin.Value)
+            {
+                Records.SentOrigin = Frame.Origin.Value;
+                Records.Set.MarkAllDirty();
+            }
+            Records.Set.TakeUploads(Records.Upload, [&](const typename TSource::FRecord& Record) { return TSource::ToGPU(Record, Frame.Origin); });
+        }
+
+        template<typename FGPURecord>
+        void UploadRecords(RHI::FCmdListH CL, TRetainedTable<FGPURecord>& Records)
+        {
+            const bool bWritten = WriteRecordTable(CL, Records.Buffer, Records.Upload.Indices, Records.Upload.Records.GetData(), sizeof(FGPURecord), Records.Upload.Count);
+            Records.Table = bWritten ? RHI::TGPUSpan<FGPURecord>{ Records.Buffer, Records.Upload.Count } : RHI::TGPUSpan<FGPURecord>{};
+            Records.bLost.store(!bWritten && Records.Upload.Count != 0u, std::memory_order_release);
+            Records.Upload.Indices.Reset();
+            Records.Upload.Records.Reset();
+        }
+
+        // False when the table has no room, which leaves the GPU copy stale until every record is sent again.
+        bool WriteRecordTable(RHI::FCmdListH CL, FSceneBuffer& Buffer, const TVector<uint32>& Indices, const void* Records, uint64 Stride, uint32 Count);
+        void AttachRecordSets(ECS::FRegistry& Registry);
+        void DetachRecordSets();
+        void UploadRecordTables(RHI::FCmdListH CL);
+
+        TRetainedRecords<FParticleAttractorSource> ParticleAttractorRecords;
+        TRetainedRecords<FParticleColliderSource>  ParticleColliderRecords;
+        TRetainedRecords<FFogVolumeSource>         FogVolumeRecords;
+        TRetainedRecords<FWindBlockerSource>       WindBlockerRecords;
+        TRetainedRecords<FWaterSource>             WaterRecords;
+        TRetainedRecords<FDecalSource>             DecalRecords;
+        TRetainedRecords<FSpriteSource>            SpriteRecords;
+        TRetainedRecords<FBillboardSource>         BillboardRecords;
+        // Sprite indices far to near within a sort order, rebuilt only when SpriteOrderKey says the view or the sprites changed.
+        TRetainedTable<uint32>                     SpriteOrder = TRetainedTable<uint32>("Records.SpriteOrder");
+        TVector<FFrameData::FSpriteBatch>          SpriteBatchesRetained;
+        uint64                                     SpriteOrderKey = 0;
+        // Every text entity's glyphs in world space, rebuilt as a whole when TextKey says any of them could differ.
+        TSceneEntitySet<FTextSource>               TextSet;
+        TRetainedTable<FGPUGlyph>                  TextGlyphTable = TRetainedTable<FGPUGlyph>("Records.TextGlyphs");
+        TVector<FGPUGlyph>                         TextGlyphs;
+        TVector<FFrameData::FTextBatch>            TextBatchesRetained;
+        uint64                                     TextKey = 0;
+        // Record indices in draw order, rebuilt only when DecalOrderKey says the order could differ.
+        TRetainedTable<uint32>                     DecalOrder = TRetainedTable<uint32>("Records.DecalOrder");
+        TVector<uint32>                            DecalOrderScratch;
+        struct FDecalRun { CMaterial* ShaderOwner; uint32 First; uint32 Count; };
+        TVector<FDecalRun>                         DecalRuns;
+        uint64                                     DecalOrderKey = 0;
+        FDecalMaterialResolver                     DecalMaterials;
         // The whole retained light set on the GPU, grown with the set's capacity.
         FSceneBuffer                            RetainedLightBuffer      = FSceneBuffer("Lights.Retained", kSceneBufferGrowth);
         FSceneBuffer                            RetainedLightBoundsBuffer = FSceneBuffer("Lights.RetainedBounds", kSceneBufferGrowth);
@@ -2772,32 +2856,8 @@ namespace Lumina
         TVector<uint32>                         ShadowDropOrderScratch;
         TVector<bool>                           ShadowDropScratch;
 
-        struct FDecalSortEntry { CMaterial* ShaderOwner; int32 SortOrder; FGPUDecal Gpu; };
-        TVector<FDecalSortEntry>                DecalSortScratch;
-
-        struct FDecalMaterialState
-        {
-            CMaterial* ShaderOwner   = nullptr;
-            int32      MaterialIndex = -1;
-            bool       bUsable       = false;
-        };
-        // Reset every extract, so a material resolves once per frame however many decals share it.
-        TVector<FDecalMaterialState>            DecalMaterialStates;
-        THashMap<CMaterialInterface*, int32>    DecalMaterialLookup;
-
-        struct FDecalExtractCache
-        {
-            uint64   Key = 0;
-            uint32   SeenSerial = 0;
-            bool     bValid = false;
-            FMatrix4 DecalToWorld = FMatrix4(1.0f);
-            FMatrix4 WorldToDecal = FMatrix4(1.0f);
-        };
-        ECS::TEntityMap<FDecalExtractCache>     DecalCache;
-        FPoolWatch                              TextPoolWatch;
         ECS::TEntityMap<FTextRenderCache>       TextCache;
 
-        FDecalMaterialState FindOrResolveDecalMaterial(CMaterialInterface* Material);
 
         // What one emitter of an asset contributes whatever the instance, worked out once per asset per extract.
         struct FParticleEmitterStatics
@@ -2871,35 +2931,17 @@ namespace Lumina
         // Sorted before batching so alpha blending composites back to front.
         struct FSpriteSortEntry
         {
-            uint32     TextureIndex;
-            int32      SortOrder;
-            float      ViewDepthSq;
-            bool       bDepthTest;
-            bool       bDoubleSided;
-            FGPUSprite Gpu;
+            // Sort order in the high half and the inverted depth bits in the low, so ascending is back to front.
+            uint64 Key;
+            uint32 Index;
+            uint32 Pad;
         };
         TVector<FSpriteSortEntry>               SpriteSortScratch;
+        TVector<FSpriteSortEntry>               SpriteSortSwap;
         
         TVector<FThreadLocalDrawData>           ThreadLocalStorage;
 
-        struct alignas(64) FLineBatchScratch
-        {
-            static constexpr uint32 kMaxBuckets = 16;
-            float    BucketThickness[kMaxBuckets];
-            uint8    BucketDepthTest[kMaxBuckets];
-            uint32   GlobalBucket[kMaxBuckets];     // local -> global index, filled at merge
-            uint32   WriteCursor[kMaxBuckets];      // vertex write offset, filled at merge
-            uint32   NumBuckets = 0;
-            TVector<FSimpleElementVertex>                  BucketVerts[kMaxBuckets];
-            TVector<FLineBatcherComponent::FLineInstance>  Survivors;
-        };
-        TVector<FLineBatchScratch>              LineBatchScratch;
-        TVector<FLineBatcherComponent::FLineInstance> LineCompactScratch;
-
-        FImmediateLineRenderer                  ImmediateLines;
-
-        struct FLineChunk { const FLineBatcherComponent::FLineInstance* Data; uint32 Count; };
-        TVector<FLineChunk>                     LineChunkScratch;
+        FDebugDrawRenderer                      DebugDraw;
 
         Jobs::FLatch                            ExtractLatch{0};
         Jobs::FTaskEvent                        LightsReady;
@@ -2929,9 +2971,9 @@ namespace Lumina
         static constexpr uint32                 PickerRegionExtent = 64;
         struct FPickerReadbackSlot
         {
-            RHI::FGPUAllocation Readback = {};       // CPURead buffer, Width*Height*4 bytes
-            RHI::FGPUAllocation DepthReadback = {};  // the same window of scene depth, one float per texel
-            RHI::FGPUAllocation FoliageReadback = {}; // one byte per texel, set where the front surface is foliage
+            RHI::FUniqueGPUAllocation Readback = {};       // CPURead buffer, Width*Height*4 bytes
+            RHI::FUniqueGPUAllocation DepthReadback = {};  // the same window of scene depth, one float per texel
+            RHI::FUniqueGPUAllocation FoliageReadback = {}; // one byte per texel, set where the front surface is foliage
             FMatrix4            InverseViewProjection = FMatrix4(1.0f);
             // Unjittered, so two copies taken from a camera that never moved compare equal.
             FMatrix4            InverseView = FMatrix4(1.0f);
@@ -2966,7 +3008,6 @@ namespace Lumina
         // Copies Width by Height texels at Origin of the picker, foliage and depth images into Slot, stamped with this frame's camera.
         void CopyPickerRegion(RHI::FCmdListH CL, FPickerReadbackSlot& Slot, uint32 OriginX, uint32 OriginY, uint32 Width, uint32 Height);
 
-        static void ReleasePickerSlot(FPickerReadbackSlot& Slot);
 
         // The newest finished slot whose window covers the picker texel, or null.
         const FPickerReadbackSlot* FindPickerReadbackSlot(FUIntVector2 Texel) const;

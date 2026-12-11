@@ -171,10 +171,12 @@ namespace Lumina::ECS
         return ChangeClock.load(std::memory_order_relaxed);
     }
 
-    void FComponentTypeRegistry::RegisterDisablingComponent(FComponentTypeID TypeID)
+    void FComponentTypeRegistry::RegisterDisablingComponent(FComponentTypeID TypeID, FComponentTypeID Source)
     {
         const uint32 Previous = DisablingComponent.exchange(TypeID, std::memory_order_relaxed);
-        DEBUG_ASSERT(Previous == InvalidComponentTypeID || Previous == TypeID, "System queries skip the holders of one disabling component");
+        const uint32 PreviousSource = DisablingSource.exchange(Source, std::memory_order_relaxed);
+        DEBUG_ASSERT((Previous == InvalidComponentTypeID || Previous == TypeID) && (PreviousSource == InvalidComponentTypeID || PreviousSource == Source),
+            "System queries skip the holders of one disabling component");
     }
 
     uint32 FComponentTypeRegistry::AdvanceChangeTick(uint32 Count)
@@ -452,6 +454,7 @@ namespace Lumina::ECS
             Hierarchy.ForEachChild(Entity, [&](FEntity Orphan)
             {
                 Hierarchy.Unlink(Orphan);
+                RefreshDisabledSubtree(Orphan);
                 HierarchyChanged.Broadcast(*this, Orphan);
             });
         }
@@ -477,6 +480,7 @@ namespace Lumina::ECS
         Hierarchy.Link(Child, Parent, Position);
         if (!bSameParent)
         {
+            RefreshDisabledSubtree(Child);
             HierarchyChanged.Broadcast(*this, Child);
             HierarchyChanged.Broadcast(*this, Parent);
             if (!OldParent.IsNull())
@@ -495,8 +499,56 @@ namespace Lumina::ECS
             return;
         }
         Hierarchy.Unlink(Child);
+        RefreshDisabledSubtree(Child);
         HierarchyChanged.Broadcast(*this, Child);
         HierarchyChanged.Broadcast(*this, OldParent);
+    }
+
+    void FRegistry::RefreshDisabledSubtree(FEntity Root, FEntity Removing)
+    {
+        const FComponentTypeID DisablingID = ComponentTypes->GetDisablingComponent();
+        const FComponentTypeID SourceID = ComponentTypes->GetDisablingSource();
+        if (DisablingID == InvalidComponentTypeID || SourceID == InvalidComponentTypeID || DestroyingEntities.Contains(Root))
+        {
+            return;
+        }
+
+        TVector<FEntity> Pending;
+        Pending.Add(Root);
+        while (!Pending.IsEmpty())
+        {
+            const FEntity Entity = Pending.Pop();
+            const FSparseSet* Source = FindStorage(SourceID);
+            const FSparseSet* Disabling = FindStorage(DisablingID);
+            const FEntity Parent = Hierarchy.GetParent(Entity);
+            const bool bHoldsSource = Entity != Removing && Source != nullptr && Source->Contains(Entity);
+            const bool bShouldDisable = bHoldsSource || (!Parent.IsNull() && Disabling != nullptr && Disabling->Contains(Parent));
+            const bool bDisabled = Disabling != nullptr && Disabling->Contains(Entity);
+            if (bShouldDisable == bDisabled)
+            {
+                continue;
+            }
+
+            if (bShouldDisable)
+            {
+                GetOrEmplaceRaw(DisablingID, Entity);
+            }
+            else
+            {
+                RemoveRaw(DisablingID, Entity);
+            }
+            Hierarchy.ForEachChild(Entity, [&Pending](FEntity Child) { Pending.Add(Child); });
+        }
+    }
+
+    void FRegistry::OnDisablingSourceAdded(FRegistry& Registry, FEntity Entity)
+    {
+        Registry.RefreshDisabledSubtree(Entity);
+    }
+
+    void FRegistry::OnDisablingSourceRemoved(FRegistry& Registry, FEntity Entity)
+    {
+        Registry.RefreshDisabledSubtree(Entity, Entity);
     }
 
     // Indexed and repeated, since an OnDestroy handler can create a pool or add to one already passed; the last pass is silent.
@@ -566,17 +618,17 @@ namespace Lumina::ECS
     {
         swap(EntityRecords, Other.EntityRecords);
         swap(CreationSerials, Other.CreationSerials);
-        ElementOps::SwapElements(LastCreationSerial, Other.LastCreationSerial);
+        Memory::Swap(LastCreationSerial, Other.LastCreationSerial);
         swap(OwnedStorages, Other.OwnedStorages);
         swap(Groups, Other.Groups);
         swap(StoragesByTypeID, Other.StoragesByTypeID);
         swap(ActiveStorages, Other.ActiveStorages);
         swap(NamedStorages, Other.NamedStorages);
-        ElementOps::SwapElements(LastChangeTickCheck, Other.LastChangeTickCheck);
+        Memory::Swap(LastChangeTickCheck, Other.LastChangeTickCheck);
         Context.Swap(Other.Context);
         // Its listener is the transform propagation state held in Context, which would otherwise stop hearing about reparents.
-        ElementOps::SwapElements(HierarchyChanged, Other.HierarchyChanged);
-        ElementOps::SwapElements(Hierarchy, Other.Hierarchy);
+        Memory::Swap(HierarchyChanged, Other.HierarchyChanged);
+        Memory::Swap(Hierarchy, Other.Hierarchy);
 
         const uint32 FreeHead = FreeEntityHead;
         FreeEntityHead = Other.FreeEntityHead;
@@ -587,6 +639,15 @@ namespace Lumina::ECS
         const int32 LiveCount = LiveEntityCount;
         LiveEntityCount = Other.LiveEntityCount;
         Other.LiveEntityCount = LiveCount;
+
+        // Whoever resolved a pool through either registry now names the other one's, so each has to look again.
+        for (FRegistry* Side : { this, &Other })
+        {
+            for (FSparseSet* Storage : Side->ActiveStorages)
+            {
+                Storage->BumpLayoutEpoch();
+            }
+        }
 
         // Both pool tables now belong to whoever swapped them, rather than to whichever loader filled one.
         PoolTableOwner = 0;
@@ -790,6 +851,12 @@ namespace Lumina::ECS
         StoragesByTypeID[TypeID] = Raw;
         ActiveStorages.Add(Raw);
         OwnedStorages.Add(Move(Storage));
+
+        if (TypeID == ComponentTypes->GetDisablingSource())
+        {
+            Raw->Signals.OnConstruct.Connect<&FRegistry::OnDisablingSourceAdded>();
+            Raw->Signals.OnDestroy.Connect<&FRegistry::OnDisablingSourceRemoved>();
+        }
     }
 
     FOwningGroup* FRegistry::DeclareGroup(TSpan<const FComponentTypeID> TypeIDs)

@@ -2,6 +2,7 @@
 #include "TextureImporter.h"
 
 #include "Assets/AssetRegistry/AssetRegistry.h"
+#include "Assets/AssetTypes/Textures/TextureAtlas.h"
 #include "Assets/AssetTypes/Textures/TextureRenderTarget.h"
 #include "Assets/Factories/Factory.h"
 #include "Assets/Factories/TextureFactory/TextureFactory.h"
@@ -13,9 +14,9 @@ namespace Lumina
 {
     namespace Import::Textures
     {
-        CTexture* ImportTextureAsset(const FFixedString& PackagePath, const FTextureCookRequest& Request, ETextureGroup Group)
+        TStrongObjectPtr<CTexture> ImportTextureAsset(const FFixedString& PackagePath, const FTextureCookRequest& Request, ETextureGroup Group)
         {
-            CTexture* Texture = CFactory::CreateNewOf<CTexture>(PackagePath);
+            TStrongObjectPtr<CTexture> Texture = CFactory::CreateNewOf<CTexture>(PackagePath);
             if (Texture == nullptr)
             {
                 LOG_ERROR("[TextureImport] could not create '{0}'; a package already exists at that path", *PackagePath);
@@ -26,9 +27,9 @@ namespace Lumina
             // Set before the cook, since the mip policy applies while the CPU chain is built.
             Texture->Group = Group;
 
-            if (!CTextureFactory::CookIntoTexture(Texture, Request))
+            if (!CTextureFactory::CookIntoTexture(Texture.Get(), Request))
             {
-                CFactory::DiscardNew(Texture);
+                CFactory::DiscardNew(Texture.Get());
                 return nullptr;
             }
 
@@ -58,7 +59,7 @@ namespace Lumina
             return;
         }
 
-        CTexture* Texture = Import::Textures::ImportTextureAsset(PackagePath, CookRequest, Group);
+        TStrongObjectPtr<CTexture> Texture = Import::Textures::ImportTextureAsset(PackagePath, CookRequest, Group);
         if (Texture == nullptr)
         {
             OutResult.Error = FString("Failed to cook ") + FString(*Request.SourcePath);
@@ -75,11 +76,11 @@ namespace Lumina
         {
             // Discarded rather than left unsaved in memory, where it would make every retry at this path skip.
             OutResult.Error = FString("Failed to save ") + FString(*Package->GetPackagePath());
-            CFactory::DiscardNew(Texture);
+            CFactory::DiscardNew(Texture.Get());
             return;
         }
 
-        FAssetRegistry::Get().AssetCreated(Texture);
+        FAssetRegistry::Get().AssetCreated(Texture.Get());
         OutResult.CreatedObjects.Add(Texture);
     }
 
@@ -92,7 +93,13 @@ namespace Lumina
         }
 
         // The renderer writes a render target's contents, so anything reimported into one is gone next draw.
-        return !AssetClass->IsChildOf(CTextureRenderTarget::StaticClass());
+        if (AssetClass->IsChildOf(CTextureRenderTarget::StaticClass()))
+        {
+            return false;
+        }
+
+        // An atlas is packed from other textures, so a file reimported over it would be lost at the next repack.
+        return !AssetClass->IsChildOf(CTextureAtlas::StaticClass());
     }
 
     FString CTextureImporter::GetReimportSourcePath(const CObject* Asset) const

@@ -10,6 +10,11 @@ static const float INV_PI = 0.31830988618;
 
 #define INDEX_NONE -1
 
+// Shadow map templates define this as 1 ahead of their includes, for the Shadow Pass Switch material node.
+#ifndef MATERIAL_SHADOW_PASS
+#define MATERIAL_SHADOW_PASS 0
+#endif
+
 // Bits inside FCullView.Flags, gating which culling stages run for the view.
 #define CULL_VIEW_FLAG_FRUSTUM          BIT(0)
 #define CULL_VIEW_FLAG_CONE             BIT(1)
@@ -85,6 +90,13 @@ struct FMeshVertexAttributes
 {
     uint Normal;    // PackNormal
     uint Tangent;   // PackTangent
+    uint UV;        // TEXCOORD_0
+};
+
+// Mirror of Lumina::FMeshVertexNormalUV, the attributes of a mesh whose tangent is derived.
+struct FMeshVertexNormalUV
+{
+    uint Normal;    // PackNormal
     uint UV;        // TEXCOORD_0
 };
 
@@ -310,6 +322,8 @@ static const uint MatFlag_Unlit       = BIT(3);
 static const uint MatFlag_NoDecals    = BIT(6);
 // The graph drives an extended lobe, so its pixels may carry GBufferE and GBufferF.
 static const uint MatFlag_Extended    = BIT(7);
+// A two-sided surface keeps its mesh normal when seen from behind.
+static const uint MatFlag_AuthoredNormals = BIT(8);
 
 #define MATERIAL_SHADING_MODEL_SHIFT 3u
 #define MATERIAL_SHADING_MODEL_MASK  7u
@@ -1266,6 +1280,7 @@ struct FFogVolume
     float4   Albedo;      // rgb = albedo, w = extinction added at full strength
     float4   Emissive;    // rgb = emissive in-scatter, w = unused
     float4   Params;      // x = shape (0 box, 1 sphere), y = edge softness, z = scatter intensity, w unused
+    float4   Detail;      // x = noise strength, y = inverse noise scale, z = height falloff, w unused
 };
 
 // Matches GFogMaxVolumes on the CPU side; the loop is bounded so a malformed count cannot run away.
@@ -1341,13 +1356,16 @@ struct FVirtualTextureData
     float  _Pad0;
     // The window's first texel in world texels.
     int2   Origin;
-    uint2  _Pad1;
+    // Where Origin sits from the render origin, in texels.
+    float2 RenderOffset;
     float4 Clear;
 };
 
 struct FSceneGlobalData
 {
     FCameraView       CameraView;
+    // What render space leaves out of world space.
+    float4            RenderOrigin;
     uint4             ScreenSize;
     uint4             GridSize;
     float             Time;

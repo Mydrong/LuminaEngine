@@ -11,10 +11,7 @@
 // Object space at the previous frame's pose, so the caller only has to apply the previous model matrix.
 float3 PrevObjectPosition(FMeshletRef Ref, uint LocalVertIdx, FVertexData Current)
 {
-    bool bSkinned;
-    if      (SPEC_SKINNED == 0u) { bSkinned = false; }
-    else if (SPEC_SKINNED == 1u) { bSkinned = true;  }
-    else                         { bSkinned = Ref.InstHasFlag(EInstanceFlags::Skinned); }
+    const bool bSkinned = UsesSkinnedVertices(Ref.InstHasFlag(EInstanceFlags::Skinned));
 
     // A shorter snapshot cannot be indexed safely, because ResolvePaletteBone clamps against the live count.
     const bool bPrevPoseUsable = (PrevBones().Count != 0u)
@@ -47,7 +44,7 @@ float4x4 PrevModelMatrixOf(FGPUInstance* Inst, float4x4 Fallback)
     }
 
     // The cull widened a thinned instance across the ground, so the previous pose takes the same widening or a still blade reports motion.
-    FTransform3x4 Prev = PrevRetainedTransforms().Get(Slot);
+    FTransform3x4 Prev = RetainedToRender(PrevRetainedTransforms().Get(Slot));
     if (RetainedTransforms().Contains(Slot))
     {
         const float3 Retained   = RetainedTransforms().Get(Slot).Row0.xyz;

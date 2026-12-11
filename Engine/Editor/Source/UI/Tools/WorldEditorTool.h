@@ -77,13 +77,7 @@ namespace Lumina
         void BeginModeCreationTransaction() override { BeginCreationTransaction(); }
         void BeginModeObjectTransaction(CObject* Object, const FObjectSnapshotCommand::FSerializer& Serializer) override;
         void RunModeObjectTransaction(const char* Name, CObject* Object, const FObjectSnapshotCommand::FSerializer& Serializer, const TFunction<void()>& Edit) override { RunObjectTransacted(FName(Name), Object, Edit, Serializer); }
-        void RecordModeCommand(TUniquePtr<IUndoableCommand> Command) override
-        {
-            if (GetTransactionManager().IsRecording())
-            {
-                GetTransactionManager().Record(Move(Command));
-            }
-        }
+        void RecordModeCommand(TUniquePtr<IUndoableCommand> Command) override { RecordCommand(Move(Command)); }
         ECS::FEntity GetModeSelectionFocus() const override { return GetLastSelectedEntity(); }
         void SetModeSelection(ECS::FEntity Entity) override { SetSingleSelectedEntity(Entity); }
 
@@ -106,11 +100,14 @@ namespace Lumina
         void PushCreatePrefabModalForEntity(ECS::FEntity Entity);
 
         // The modal's Create button, also reached from agent tools so both take one path.
-        CPrefab* CreatePrefabFromSelection(FStringView Folder, FStringView Name, FFixedString& OutError);
-        CPrefab* CreatePrefabFromRoots(const TVector<ECS::FEntity>& Roots, const FVector3& Pivot, FStringView Folder, FStringView Name, FFixedString& OutError);
+        TStrongObjectPtr<CPrefab> CreatePrefabFromSelection(FStringView Folder, FStringView Name, FFixedString& OutError);
+        TStrongObjectPtr<CPrefab> CreatePrefabFromRoots(const TVector<ECS::FEntity>& Roots, const FVector3& Pivot, FStringView Folder, FStringView Name, FFixedString& OutError);
         TVector<ECS::FEntity> GatherPrefabSelectionRoots() const;
         void ResyncPrefabInstance(ECS::FEntity InstanceRoot);
         void DetachPrefabInstance(ECS::FEntity InstanceRoot);
+
+        // Load, unload and open for a level instance, shared by the outliner and viewport menus.
+        void DrawLevelInstanceMenuItems(ECS::FEntity Entity);
 
         // The assign or change dropdown is always offered, Remove Script only when a script is present.
         void DrawScriptAttachMenuItems(ECS::FEntity Entity);

@@ -21,7 +21,7 @@ struct FMippedTextureCubeArray
     uint MipCount()             { return Packed >> 24; }
 };
 
-// Must match FSceneRoot in SceneRenderTypes.h (672 B, scalar layout).
+// Must match FSceneRoot in SceneRenderTypes.h (656 B, scalar layout).
 struct FSceneRoot
 {
     GPUSpan<FBoneTransform>      Bones;
@@ -41,7 +41,6 @@ struct FSceneRoot
     GPUSpan<uint>                LightGrid;
     FMaterialTable               Materials;
     GPUSpan<FMaterialCollection> Collections;
-    GPUSpan<FBillboardInstance>  Billboards;
     GPUSpan<FCullView>           CullViews;
     GPUSpan<FMeshletDraw>        MeshletDrawList;
     GPUSpan<FPreSkinnedVertex>   PreSkinnedVertices;
@@ -134,7 +133,6 @@ GPUSpan<uint>                LightTileMasks()        { return GetSceneRoot().Lig
 GPUSpan<uint>                LightGrid()             { return GetSceneRoot().LightGrid; }
 FMaterialTable               Materials()             { return GetSceneRoot().Materials; }
 GPUSpan<FMaterialCollection> Collections()           { return GetSceneRoot().Collections; }
-GPUSpan<FBillboardInstance>  Billboards()            { return GetSceneRoot().Billboards; }
 GPUSpan<FCullView>           CullViews()             { return GetSceneRoot().CullViews; }
 
 // One word, where Get would fetch all 128 bytes of the view to test a flag.
@@ -320,17 +318,51 @@ void LoadOptionalStaticStreams(FMeshletHeader* Header, uint VertexIndex, inout F
     Data.Color = (Flags & MESH_VERTEX_STREAM_COLOR) != 0u ? UnpackColor(Header.VertexColors[VertexIndex]) : float4(1.0, 1.0, 1.0, 1.0);
 }
 
+// Matches GenerateFallbackTangents, crossing with whichever axis is least parallel to the normal.
+float4 DeriveFallbackTangent(float3 Normal)
+{
+    const float3 Axis = abs(Normal.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    return float4(normalize(cross(Axis, Normal)), 1.0);
+}
+
+// A VERTEX_FORMAT_* value, set per pipeline from the batches it draws, and ANY for unspecialized passes.
+[vk::constant_id(5)] const uint SPEC_VERTEX_FORMAT = VERTEX_FORMAT_ANY;
+
+bool UsesSkinnedVertices(bool bInstanceSkinned)
+{
+    return SPEC_VERTEX_FORMAT == VERTEX_FORMAT_ANY ? bInstanceSkinned : SPEC_VERTEX_FORMAT == VERTEX_FORMAT_SKINNED;
+}
+
+bool HasDerivedTangents(FMeshletHeader* Header)
+{
+    if (SPEC_VERTEX_FORMAT != VERTEX_FORMAT_ANY)
+    {
+        return SPEC_VERTEX_FORMAT == VERTEX_FORMAT_DERIVED_TANGENT;
+    }
+    return (Header.VertexStreamFlags & MESH_VERTEX_STREAM_DERIVED_TANGENT) != 0u;
+}
+
 // Field by field through the pointer, so whatever a pass leaves unused is never fetched at all.
 FVertexData LoadStaticVertex(FMeshletHeader* Header, FMeshlet M, uint VertexLocalIdx)
 {
-    const uint             VertexIndex = StaticVertexIndex(Header, M, VertexLocalIdx);
-    FMeshVertexAttributes* V           = reinterpret<FMeshVertexAttributes*>(Header.Vertices) + VertexIndex;
+    const uint VertexIndex = StaticVertexIndex(Header, M, VertexLocalIdx);
 
     FVertexData Data;
     Data.Position = LoadStaticPositionAt(Header, VertexIndex);
-    Data.Normal   = UnpackNormal(V.Normal);
-    Data.Tangent  = UnpackTangent(V.Tangent);
-    Data.UV       = UnpackUV(V.UV);
+    if (HasDerivedTangents(Header))
+    {
+        FMeshVertexNormalUV* V = reinterpret<FMeshVertexNormalUV*>(Header.Vertices) + VertexIndex;
+        Data.Normal  = UnpackNormal(V.Normal);
+        Data.Tangent = DeriveFallbackTangent(Data.Normal);
+        Data.UV      = UnpackUV(V.UV);
+    }
+    else
+    {
+        FMeshVertexAttributes* V = reinterpret<FMeshVertexAttributes*>(Header.Vertices) + VertexIndex;
+        Data.Normal  = UnpackNormal(V.Normal);
+        Data.Tangent = UnpackTangent(V.Tangent);
+        Data.UV      = UnpackUV(V.UV);
+    }
     LoadOptionalStaticStreams(Header, VertexIndex, Data);
     return Data;
 }
@@ -338,14 +370,24 @@ FVertexData LoadStaticVertex(FMeshletHeader* Header, FMeshlet M, uint VertexLoca
 // One load of the attributes, for a pass that consumes every one and would otherwise issue many narrow loads.
 FVertexData LoadStaticVertexWhole(FMeshletHeader* Header, FMeshlet M, uint VertexLocalIdx)
 {
-    const uint                  VertexIndex = StaticVertexIndex(Header, M, VertexLocalIdx);
-    const FMeshVertexAttributes V           = reinterpret<FMeshVertexAttributes*>(Header.Vertices)[VertexIndex];
+    const uint VertexIndex = StaticVertexIndex(Header, M, VertexLocalIdx);
 
     FVertexData Data;
     Data.Position = LoadStaticPositionAt(Header, VertexIndex);
-    Data.Normal   = UnpackNormal(V.Normal);
-    Data.Tangent  = UnpackTangent(V.Tangent);
-    Data.UV       = UnpackUV(V.UV);
+    if (HasDerivedTangents(Header))
+    {
+        const FMeshVertexNormalUV V = reinterpret<FMeshVertexNormalUV*>(Header.Vertices)[VertexIndex];
+        Data.Normal  = UnpackNormal(V.Normal);
+        Data.Tangent = DeriveFallbackTangent(Data.Normal);
+        Data.UV      = UnpackUV(V.UV);
+    }
+    else
+    {
+        const FMeshVertexAttributes V = reinterpret<FMeshVertexAttributes*>(Header.Vertices)[VertexIndex];
+        Data.Normal  = UnpackNormal(V.Normal);
+        Data.Tangent = UnpackTangent(V.Tangent);
+        Data.UV      = UnpackUV(V.UV);
+    }
     LoadOptionalStaticStreams(Header, VertexIndex, Data);
     return Data;
 }
@@ -594,7 +636,8 @@ float2 LightFunctionTileUV(FLight Light, FLightFunction Function, float3 L, floa
 {
     if (HasFlag(Light.Flags, ELightFlags::Directional))
     {
-        return frac(float2(dot(WorldPos, Function.Right.xyz), dot(WorldPos, Function.Up.xyz)) * Function.Right.w);
+        const float3 Absolute = WorldPos + Scene().RenderOrigin.xyz;
+        return frac(float2(dot(Absolute, Function.Right.xyz), dot(Absolute, Function.Up.xyz)) * Function.Right.w);
     }
 
     // L points at the light, so the light sees the surface along -L.
@@ -696,6 +739,40 @@ uint2    GetScreenSize()            { return Scene().ScreenSize.xy; }
 uint2    GetDisplaySize()           { return Scene().ScreenSize.zw; }
 
 float3   GetCameraPosition()        { return Scene().CameraView.CameraPosition.xyz; }
+// Every position a shader works with is in render space, which is world space minus this.
+float3   GetRenderOrigin()          { return Scene().RenderOrigin.xyz; }
+float3   WorldToRender(float3 World)   { return World - GetRenderOrigin(); }
+float3   RenderToWorld(float3 Render)  { return Render + GetRenderOrigin(); }
+// World XZ in tiles, where the origin adds only its fraction of a tile so a far position keeps its precision.
+float2   RenderToWorldTiles(float2 RenderXZ, float InvTile) { return RenderXZ * InvTile + frac(GetRenderOrigin().xz * InvTile); }
+
+// The retained scene stays in world space on the GPU, so a moving origin never rewrites it, and each reader brings what it loads across.
+FTransform3x4 RetainedToRender(FTransform3x4 Transform)
+{
+    const float3 Origin = GetRenderOrigin();
+    Transform.Row0.w -= Origin.x;
+    Transform.Row1.w -= Origin.y;
+    Transform.Row2.w -= Origin.z;
+    return Transform;
+}
+
+float4 RetainedToRender(float4 Sphere)
+{
+    return float4(WorldToRender(Sphere.xyz), Sphere.w);
+}
+
+FInstanceBlockBounds RetainedToRender(FInstanceBlockBounds Block)
+{
+    Block.Min = WorldToRender(Block.Min);
+    Block.Max = WorldToRender(Block.Max);
+    return Block;
+}
+
+FImpostorPoint RetainedToRender(FImpostorPoint Point)
+{
+    Point.Position = WorldToRender(Point.Position);
+    return Point;
+}
 float3   GetCameraUp()              { return Scene().CameraView.CameraUp.xyz;       }
 float3   GetCameraRight()           { return Scene().CameraView.CameraRight.xyz;    }
 float3   GetCameraForward()         { return Scene().CameraView.CameraForward.xyz;  }

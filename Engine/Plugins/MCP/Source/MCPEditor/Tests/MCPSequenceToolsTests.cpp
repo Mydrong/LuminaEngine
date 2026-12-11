@@ -21,7 +21,7 @@ namespace MCPSequenceToolsTestsInternal
         {
             RegisterPendingTypes();
             FRegisteredToolsTest::SetUp();
-            Sequence = NewObject<CSequence>(CPackage::CreatePackage("/MCPSequenceToolsTests/Scratch"), "Scratch");
+            Sequence = NewObjectUnowned<CSequence>(CPackage::CreatePackage("/MCPSequenceToolsTests/Scratch"), "Scratch");
             Guid = FString(*Sequence->GetGUID().ToString());
         }
 
@@ -40,7 +40,7 @@ namespace MCPSequenceToolsTestsInternal
             ExpectSucceeded("sequence.add_camera_cut", FStringView(Format(R"({{"Sequence":"{}","Camera":"{}","Start":{},"End":{}}})", Guid, Camera, Start, End)));
         }
 
-        template<typename T>
+        template<std::derived_from<CSequenceTrack> T>
         TVector<T*> TracksOf()
         {
             TVector<T*> Found;

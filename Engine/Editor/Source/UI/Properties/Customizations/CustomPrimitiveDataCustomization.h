@@ -2,6 +2,7 @@
 
 #include "Core/Reflection/PropertyCustomization/PropertyCustomization.h"
 #include "Renderer/CustomPrimitiveData.h"
+#include "imgui.h"
 
 
 namespace Lumina
@@ -9,6 +10,8 @@ namespace Lumina
     class FCustomPrimDataPropertyCustomization : public IPropertyTypeCustomization
     {
     public:
+
+        bool FillsRow() const override { return true; }
 
         static TSharedPtr<FCustomPrimDataPropertyCustomization> MakeInstance();
         

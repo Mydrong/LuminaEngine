@@ -168,7 +168,7 @@ namespace Lumina
         RunsAfter<CKinematicsSystem>();
 
         // Only the animators, since the mesh, follower and lookup queries match far more than ever animates.
-        ExcludeFromHasWork(Meshes, Followers, PoseLinks, LeaderMeshes);
+        ExcludeFromHasWork(Meshes, Followers, PoseLinks, LeaderMeshes, SpringLayers);
     }
 
     void FAnimGraphInputRelinker::OnScriptsReloaded(const Scripting::FScriptReload& Reload)
@@ -790,7 +790,8 @@ namespace Lumina
         constexpr float kGpuCrowdLeaveFraction = 0.9f;
 
         // A leader's followers copy its CPU bones, which the GPU tier stops writing, so a leader stays on the CPU.
-        bool TakesGpuCrowdTier(const SWorldSettingsState& Settings, const CAnimationGraph& Graph, const FSkeletonResource& Skeleton, const SSkeletalMeshComponent& Mesh)
+        bool TakesGpuCrowdTier(const SWorldSettingsState& Settings, const CAnimationGraph& Graph, const FSkeletonResource& Skeleton, const SSkeletalMeshComponent& Mesh,
+                               bool bNeedsCpuPose)
         {
             const float MinDistance = Settings.GpuCrowdMinDistanceOverRadius * (Mesh.bGpuPose ? kGpuCrowdLeaveFraction : 1.0f);
             return Settings.bGpuCrowdAnimation
@@ -798,7 +799,9 @@ namespace Lumina
                 && !Graph.CrowdPlan.Ops.IsEmpty()
                 && Skeleton.GetNumBones() <= Anim::kMaxGpuPoseBones
                 && Mesh.LastDistanceOverRadius >= MinDistance
-                && Mesh.FollowerRenderedTime < 0.0;
+                && Mesh.FollowerRenderedTime < 0.0
+                && Mesh.BoneOverrides.IsEmpty()
+                && !bNeedsCpuPose;
         }
 
         // The crowd tier's update, which leaves weighted samples for the GPU, or the update's own tasks when its path has no weighted-sum form.
@@ -834,7 +837,7 @@ namespace Lumina
         void UpdateGraph(const SSystemContext& SystemContext, ECS::FEntity Entity,
                          SAnimationGraphComponent& AnimGraph, SSkeletalMeshComponent& Mesh,
                          float DeltaTime, double Now, const FKinematicsState& KinematicsState,
-                         CAnimationSystem& System, const SWorldSettingsState& Settings)
+                         CAnimationSystem& System, const SWorldSettingsState& Settings, bool bNeedsCpuPose)
         {
             AnimGraph.NotifyEvents.Reset();
             AnimGraph.PendingRootMotion = FRootMotionDelta();
@@ -899,7 +902,7 @@ namespace Lumina
                 SceneContext.Velocity = KinematicsState.GetVelocity(Entity);
             }
 
-            if (TakesGpuCrowdTier(Settings, *Graph, *Skeleton, Mesh))
+            if (TakesGpuCrowdTier(Settings, *Graph, *Skeleton, Mesh, bNeedsCpuPose))
             {
                 UpdateGpuCrowd(System, *Graph, Skeleton, StepTime, AnimGraph, Mesh, GraphRootMotion, SceneContext);
                 AnimGraph.PendingRootMotion = GraphRootMotion.Delta;
@@ -919,8 +922,9 @@ namespace Lumina
                     "RefPose", "SampleClip", "Blend", "BlendMasked", "MakeAdditive",
                     "ApplyAdditive", "Inertialize", "DeadBlend", "SaveSnapshot", "LoadSnapshot",
                     "BoneTransform", "TwoBoneIK", "FABRIK", "LookAt", "FootIK", "TranslateBone",
+                    "SpringChain", "CopyBone",
                 };
-                static_assert(std::size(TaskTypeNames) == (SIZE_T)EAnimTaskType::TranslateBone + 1);
+                static_assert(std::size(TaskTypeNames) == (SIZE_T)EAnimTaskType::CopyBone + 1);
 
                 FString Dump;
                 AppendFormat(Dump, "[AnimTasks] entity {} output={}",
@@ -953,16 +957,58 @@ namespace Lumina
             AnimGraph.PendingRootMotion = GraphRootMotion.Delta;
         }
 
+        // Bone springs laid over a mesh's pose as it is produced, while the pose is still in cache.
+        struct FSpringLayer
+        {
+            SBoneSpringComponent*            Springs = nullptr;
+            const FTransform*                World = nullptr;
+            const FBoneSpringFrame*          Frame = nullptr;
+            TVector<Anim::FBoneSpringDelta>* Scratch = nullptr;
+
+            bool IsActive() const { return Springs != nullptr && Springs->IsActive(); }
+
+            void Apply(const FSkeletonResource* Skeleton, TVector<FMatrix4>& Pose) const
+            {
+                if (Springs != nullptr && Skeleton != nullptr)
+                {
+                    Springs->ApplyToPose(*Skeleton, Pose, World, *Frame, *Scratch);
+                }
+            }
+        };
+
         // Each mesh carries at most one recipe, so this runs once per mesh whichever pass produced the recipe.
-        void ExecuteMeshRecipe(SSkeletalMeshComponent& Mesh)
+        void ExecuteMeshRecipe(SSkeletalMeshComponent& Mesh, const FSpringLayer& Springs)
         {
             if (!Mesh.AnimTasks.HasWork())
             {
                 return;
             }
 
+            // Chained onto the recipe's output, so an override lands on top of whatever the animation produced.
+            const FSkeletonResource* AssetSkeleton = Mesh.BoneOverrides.IsEmpty() ? nullptr : SkeletalUtils::GetSkeleton(Mesh);
+            for (const SBoneOverride& Override : Mesh.BoneOverrides)
+            {
+                const int32 BoneIndex = AssetSkeleton != nullptr ? AssetSkeleton->FindBoneIndex(Override.Bone) : Constants::kIndexNone;
+                if (BoneIndex == Constants::kIndexNone)
+                {
+                    continue;
+                }
+
+                FAnimTask Task;
+                Task.Type  = EAnimTaskType::BoneTransform;
+                Task.DepA  = Mesh.AnimTasks.OutputTask;
+                Task.BoneA = (uint16)BoneIndex;
+                Task.Space = (uint8)(Override.bComponentSpace ? AnimPose::EBoneSpace::ComponentSpace : AnimPose::EBoneSpace::LocalBone);
+                Task.Mode  = (uint8)(Override.bAdditive ? AnimPose::EBoneApplyMode::Add : AnimPose::EBoneApplyMode::Replace);
+                Task.T     = Override.Transform.GetLocation();
+                Task.R     = Override.Transform.GetRotation();
+                Task.S     = Override.Transform.GetScale();
+                Task.Alpha = Override.Alpha;
+                Mesh.AnimTasks.OutputTask = Mesh.AnimTasks.Add(Task);
+            }
+
             // The same recipe rebuilds the same pose unless something else wrote it, so skipping keeps the serial and the gather still.
-            if (Mesh.bLastRecipeValid && !Mesh.bRenderBonesDirty
+            if (Mesh.bLastRecipeValid && !Mesh.bRenderBonesDirty && !Springs.IsActive()
                 && SameRecipe(Mesh.AnimTasks, Mesh.LastRecipe))
             {
                 HoldSmoothingHistory(Mesh.AnimTasks);
@@ -1051,6 +1097,11 @@ namespace Lumina
                     LOG_ERROR("anim.ValidateTasks: executor diverges from direct sampling (max diff {} at bone {}, sizes {}/{})",
                               MaxDiff, WorstBone, PoseScratch.Num(), RefMatrices.Num());
                 }
+            }
+
+            if (bProduced)
+            {
+                Springs.Apply(ValidateSkeleton, PoseScratch);
             }
 
             // Any other writer leaves the serial or the dirty flag moved, so only the animation system's own last pose is ever compared by hash.
@@ -1196,6 +1247,25 @@ namespace Lumina
 
         const bool bFuseExecute = CVarFuseAnimExecute.GetValue();
 
+        if (SpringScratchBySlot.Num() < (int32)Jobs::GetNumThreadSlots())
+        {
+            SpringScratchBySlot.SetNum((int32)Jobs::GetNumThreadSlots());
+        }
+        const bool bHasSprings = !SpringLayers.IsEmpty();
+        const FBoneSpringFrame SpringFrame{ WorldSettings->Gravity, Now, DeltaTime <= 0.0f };
+        const auto SpringLayerFor = [&](ECS::FEntity Entity)
+        {
+            FSpringLayer Layer;
+            Layer.Springs = bHasSprings ? SpringLayers.TryGetUntracked<SBoneSpringComponent>(Entity) : nullptr;
+            if (Layer.Springs != nullptr)
+            {
+                Layer.World   = SharedKinematics.FindWorldTransform(Entity);
+                Layer.Frame   = &SpringFrame;
+                Layer.Scratch = &SpringScratchBySlot[Jobs::GetThreadSlot()];
+            }
+            return Layer;
+        };
+
         // Each pass depends on the one before it, so the graph pass runs after the simple pass and a dual-component entity resolves the same way.
         if (bHasSimple)
         {
@@ -1207,7 +1277,7 @@ namespace Lumina
                 UpdateSimple(Anim, Mesh, Entity, DeltaTime, Now);
                 if (bFuseExecute && !GraphView.Contains(Entity))
                 {
-                    ExecuteMeshRecipe(Mesh);
+                    ExecuteMeshRecipe(Mesh, SpringLayerFor(Entity));
                 }
 
                 if (!Anim.NotifyEvents.IsEmpty())
@@ -1233,13 +1303,14 @@ namespace Lumina
             {
                 SSkeletalMeshComponent& Mesh = MeshMut.BypassChangeDetection();
                 SAnimationGraphComponent& AnimGraph = AnimGraphMut.GetMut();
-                UpdateGraph(Context, Entity, AnimGraph, Mesh, DeltaTime, Now, SharedKinematics, *this, *WorldSettings);
+                const FSpringLayer Springs = SpringLayerFor(Entity);
+                UpdateGraph(Context, Entity, AnimGraph, Mesh, DeltaTime, Now, SharedKinematics, *this, *WorldSettings, Springs.IsActive());
                 SendMontageEvents(MontageStarted, MontageBlendingOut, MontageEnded, Entity, AnimGraph.Montages);
 
                 // Run while this mesh is hot, instead of after a barrier that waits for every graph.
                 if (bFuseExecute)
                 {
-                    ExecuteMeshRecipe(Mesh);
+                    ExecuteMeshRecipe(Mesh, Springs);
                 }
 
                 if (!AnimGraph.NotifyEvents.IsEmpty())
@@ -1259,10 +1330,13 @@ namespace Lumina
         }
 
         // Each mesh has at most one recipe, so no entity is touched twice by the execute pass.
-        Meshes.ParallelForEach([&](ECS::FEntity, ECS::TMut<SSkeletalMeshComponent> MeshMut)
+        Meshes.ParallelForEach([&](ECS::FEntity Entity, ECS::TMut<SSkeletalMeshComponent> MeshMut)
         {
             SSkeletalMeshComponent& Mesh = MeshMut.BypassChangeDetection();
-            ExecuteMeshRecipe(Mesh);
+            if (Mesh.AnimTasks.HasWork())
+            {
+                ExecuteMeshRecipe(Mesh, SpringLayerFor(Entity));
+            }
         }, 16);
 
         // Copying is its own pass so every leader finishes before any follower reads one.
@@ -1306,8 +1380,12 @@ namespace Lumina
                     return;
                 }
 
+                // A follower with its own springs swings its own copy, so it neither keeps nor shares the leader's.
+                const FSpringLayer Springs = SpringLayerFor(Entity);
+                const bool bSprung = Springs.IsActive();
+
                 // Same leader, same skeletons and an unmoved pose, so the copy already on this mesh still stands.
-                if (Follower.CopiedLeader == LeaderEntity && Follower.LastLeaderPoseSerial == LeaderMesh->PoseSerial &&
+                if (!bSprung && Follower.CopiedLeader == LeaderEntity && Follower.LastLeaderPoseSerial == LeaderMesh->PoseSerial &&
                     Follower.MappedLeaderSkeleton == LeaderSkeleton && Follower.MappedFollowerSkeleton == FollowerSkeleton &&
                     !Mesh.BoneTransforms.IsEmpty())
                 {
@@ -1321,7 +1399,7 @@ namespace Lumina
                     Mesh.BoneTransforms = LeaderMesh->BoneTransforms;
                     Follower.MappedLeaderSkeleton   = LeaderSkeleton;
                     Follower.MappedFollowerSkeleton = FollowerSkeleton;
-                    Follower.bSharesLeaderPose      = true;
+                    Follower.bSharesLeaderPose      = !bSprung;
                 }
                 else
                 {
@@ -1345,6 +1423,11 @@ namespace Lumina
                             ? LeaderMesh->BoneTransforms[LeaderBone] * Follower.BindFixups[Bone]
                             : FMatrix4(1.0f);
                     }
+                }
+
+                if (bSprung)
+                {
+                    Springs.Apply(FollowerSkeleton, Mesh.BoneTransforms);
                 }
 
                 Follower.CopiedLeader = LeaderEntity;

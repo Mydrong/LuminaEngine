@@ -42,6 +42,7 @@ namespace Lumina::Memory
     }
 
     template <typename T>
+        requires std::is_trivially_copyable_v<T>
     void Memzero(T* Ptr)
     {
         std::memset(Ptr, 0, sizeof(T));
@@ -58,6 +59,7 @@ namespace Lumina::Memory
     }
 
     template <typename T>
+        requires std::is_trivially_copyable_v<T>
     NODISCARD bool MemEqual(const T* A, const T* B)
     {
         return std::memcmp(A, B, sizeof(T)) == 0;
@@ -109,6 +111,12 @@ namespace Lumina::Memory
     // Exact bytes the OS has committed to the allocator, unlike the mapped figure which keeps decommitted holes.
     NODISCARD RUNTIME_API size_t GetCommittedMemory();
     NODISCARD RUNTIME_API bool UsesHugePages();
+
+    // Address space with nothing behind it until VirtualCommit backs a page-aligned range, which then reads as zeros.
+    NODISCARD RUNTIME_API void* VirtualReserve(size_t Bytes);
+    NODISCARD RUNTIME_API bool VirtualCommit(void* Address, size_t Bytes);
+    RUNTIME_API void VirtualRelease(void* Address, size_t Bytes);
+    NODISCARD RUNTIME_API size_t GetVirtualPageSize();
 
     // Writes the allocator's per-thread, per-size-class statistics as text, for diffing two points in a session.
     RUNTIME_API bool DumpAllocatorStatistics(const char* Path);
@@ -169,7 +177,8 @@ namespace Lumina::Memory
     
     namespace Private
     {
-        template<typename T, typename TConstructor>
+        template<typename T, std::invocable<T*> TConstructor>
+            requires (std::is_object_v<T> && !std::is_array_v<T>)
         T* ConstructArray(size_t NumElements, TConstructor&& Constructor)
         {
             constexpr size_t Alignment = Math::Max(alignof(T), size_t(16));
@@ -203,6 +212,7 @@ namespace Lumina::Memory
     }
 
     template<typename T, typename ... TArgs>
+        requires requires (void* Storage, TArgs&&... Args) { ::new (Storage) T(static_cast<TArgs&&>(Args)...); }
     NODISCARD FORCEINLINE T* NewArray(const size_t NumElements, TArgs&&... Args)
     {
         return Private::ConstructArray<T>(NumElements, [&](T* Element)
@@ -211,7 +221,7 @@ namespace Lumina::Memory
         });
     }
 
-    template<typename T>
+    template<std::copy_constructible T>
     NODISCARD FORCEINLINE T* NewArray(const size_t NumElements, const T& Value)
     {
         return Private::ConstructArray<T>(NumElements, [&](T* Element)
@@ -221,6 +231,7 @@ namespace Lumina::Memory
     }
 
     template<typename T>
+        requires std::is_destructible_v<T>
     FORCEINLINE void DeleteArray(T* Array)
     {
         if (Array == nullptr)
@@ -240,6 +251,7 @@ namespace Lumina::Memory
     }
 
     template<typename T>
+        requires std::is_destructible_v<T>
     void Delete(T* Type)
     {
         if (Type == nullptr)
@@ -252,6 +264,7 @@ namespace Lumina::Memory
     }
 
     template<typename T>
+        requires std::is_object_v<T>
     void Free(T*& Type)
     {
         void* Allocation = const_cast<void*>(static_cast<const void*>(Type));

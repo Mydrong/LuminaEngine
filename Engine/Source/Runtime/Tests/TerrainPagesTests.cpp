@@ -111,8 +111,9 @@ TEST(TerrainPages, BuildClampsTheBorderAtTheMapEdge)
     TVector<uint16> Heights(GTerrainPageTexelCount);
     TVector<uint16> Normals(GTerrainPageTexelCount);
     TVector<uint32> Weights(GTerrainPageTexelCount);
+    TVector<uint32> HighWeights(GTerrainPageTexelCount);
     // Depth 1 holds mip 0 pages for a 129 map, and node 1 is the page at the origin.
-    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 1u, Heights.GetData(), Normals.GetData(), Weights.GetData());
+    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 1u, Heights.GetData(), Normals.GetData(), Weights.GetData(), HighWeights.GetData());
 
     const auto Encoded = [&](int32 X, int32 Y) { return (uint16)(Math::Clamp(Terrain.GetStore()->GetHeight(X, Y), 0.0f, 1.0f) * 65535.0f + 0.5f); };
     // The gutter before the origin repeats sample 0, and texel Gutter is sample 0 itself.
@@ -121,6 +122,14 @@ TEST(TerrainPages, BuildClampsTheBorderAtTheMapEdge)
     EXPECT_EQ(Heights[(GTerrainPageGutter + 3) * GTerrainPageTexels + GTerrainPageGutter + 5], Encoded(5, 3));
     // Layer 1 lands in the second byte.
     EXPECT_EQ((Weights[GTerrainPageGutter * GTerrainPageTexels + GTerrainPageGutter] >> 8) & 0xFFu, 200u);
+    EXPECT_EQ(HighWeights[GTerrainPageGutter * GTerrainPageTexels + GTerrainPageGutter], 0u);
+
+    // Layer 6 lands in the third byte of the second texel.
+    const uint64 Painted = uint64(90u) << 48;
+    Terrain.GetStore()->WriteWeights(FIntVector2(5, 3), FIntVector2(1, 1), &Painted);
+    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 1u, Heights.GetData(), Normals.GetData(), Weights.GetData(), HighWeights.GetData());
+    EXPECT_EQ(HighWeights[(GTerrainPageGutter + 3) * GTerrainPageTexels + GTerrainPageGutter + 5], 90u << 16);
+    EXPECT_EQ(Weights[(GTerrainPageGutter + 3) * GTerrainPageTexels + GTerrainPageGutter + 5], 0u);
 }
 
 TEST(TerrainPages, StreamerUploadsRootFirstAndFillsThePageTable)
@@ -157,6 +166,7 @@ TEST(TerrainPages, StalePagesUploadAgainInTheirSlot)
         Streamer.UploadSlots.Reset();
         Streamer.UploadHeights.Reset();
         Streamer.UploadWeights.Reset();
+        Streamer.UploadHighWeights.Reset();
     }
 
     const uint32 RootSlot = Streamer.FindTable(Entity)->Slots[0];
@@ -170,6 +180,47 @@ TEST(TerrainPages, StalePagesUploadAgainInTheirSlot)
     EXPECT_TRUE(Algo::Contains(Streamer.UploadSlots, RootSlot));
     EXPECT_EQ(Streamer.FindTable(Entity)->Slots[0], RootSlot);
     EXPECT_LE(Streamer.UploadSlots.Num(), GetTerrainPageDepth(GetTerrainTreeDepth(257)) + 1);
+}
+
+TEST(TerrainPages, AnEditDropsPagesTheViewNoLongerWants)
+{
+    STerrainComponent Terrain = MakeTerrain(1025);
+    const ECS::FEntity Entity = MakeEntity(1);
+
+    FTerrainPageStreamer Streamer;
+    const auto Run = [&](const FVector3& Camera, int32 Frames)
+    {
+        for (int32 Frame = 0; Frame < Frames; ++Frame)
+        {
+            Streamer.BeginFrame();
+            Streamer.Prepare(Entity, Terrain.Resolution, Terrain.MaxHeight, Terrain.TileWorldSize);
+            Streamer.Request(Entity, Terrain.Store, MakeLayout(Terrain), MakeView(Camera));
+            Streamer.Commit();
+            Streamer.UploadSlots.Reset();
+            Streamer.UploadHeights.Reset();
+            Streamer.UploadNormals.Reset();
+            Streamer.UploadWeights.Reset();
+            Streamer.UploadHighWeights.Reset();
+        }
+    };
+
+    Run(FVector3(10.0f, 20.0f, 10.0f), 8);
+    const FTerrainPageTable& Table = *Streamer.FindTable(Entity);
+    const int32 Resident = (int32)Algo::CountIf(Table.Slots, [](uint32 Slot) { return Slot != GTerrainPageNone; });
+    ASSERT_GT(Resident, 1);
+
+    // From far away only coarse pages are wanted, while the fine ones stay resident where a shader can still find them.
+    Run(FVector3(10.0f, 50000.0f, 10.0f), 3);
+    Streamer.BeginFrame();
+    Streamer.MarkStale(Entity, FIntVector2(0, 0), FIntVector2(1024, 1024));
+
+    EXPECT_NE(Table.Slots[0], GTerrainPageNone);
+    EXPECT_EQ(Table.Stale[0], 1u);
+    EXPECT_LT((int32)Algo::CountIf(Table.Slots, [](uint32 Slot) { return Slot != GTerrainPageNone; }), Resident);
+    for (int32 Node = 0; Node < Table.Slots.Num(); ++Node)
+    {
+        EXPECT_TRUE(Table.Stale[Node] == 0u || Table.Slots[Node] != GTerrainPageNone);
+    }
 }
 
 TEST(TerrainPages, ResolutionChangeDropsEveryPage)
@@ -222,7 +273,8 @@ TEST(TerrainPages, FlatGroundPacksAnUpNormal)
     TVector<uint16> Heights(GTerrainPageTexelCount);
     TVector<uint16> Normals(GTerrainPageTexelCount);
     TVector<uint32> Weights(GTerrainPageTexelCount);
-    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 1u, Heights.GetData(), Normals.GetData(), Weights.GetData());
+    TVector<uint32> HighWeights(GTerrainPageTexelCount);
+    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 1u, Heights.GetData(), Normals.GetData(), Weights.GetData(), HighWeights.GetData());
 
     // Zero slope packs to the middle of both bytes.
     EXPECT_EQ(Normals[GTerrainPageGutter * GTerrainPageTexels + GTerrainPageGutter], uint16(128u | (128u << 8)));
@@ -241,8 +293,9 @@ TEST(TerrainPages, CoarseWeightsAverageTheirFootprint)
     TVector<uint16> Heights(GTerrainPageTexelCount);
     TVector<uint16> Normals(GTerrainPageTexelCount);
     TVector<uint32> Weights(GTerrainPageTexelCount);
+    TVector<uint32> HighWeights(GTerrainPageTexelCount);
     // Depth 2 of a 1025 map holds mip 2 pages, four samples per texel, and node 5 is the page at the origin.
-    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 5u, Heights.GetData(), Normals.GetData(), Weights.GetData());
+    TerrainPages::Build(*Terrain.GetStore(), MakeLayout(Terrain), 5u, Heights.GetData(), Normals.GetData(), Weights.GetData(), HighWeights.GetData());
 
     const uint32 Origin = Weights[GTerrainPageGutter * GTerrainPageTexels + GTerrainPageGutter] & 0xFFu;
     EXPECT_GT(Origin, 0u);

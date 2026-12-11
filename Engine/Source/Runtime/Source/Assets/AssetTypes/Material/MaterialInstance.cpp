@@ -57,7 +57,7 @@ namespace Lumina
         }
     }
 
-    CMaterialInstance* CMaterialInstance::CreateDynamic(CMaterialInterface* Parent)
+    TStrongObjectPtr<CMaterialInstance> CMaterialInstance::CreateDynamic(CMaterialInterface* Parent)
     {
         if (Parent == nullptr)
         {
@@ -65,7 +65,7 @@ namespace Lumina
             return nullptr;
         }
 
-        CMaterialInstance* Instance = NewObject<CMaterialInstance>(nullptr, "DynamicMaterialInstance");
+        TStrongObjectPtr<CMaterialInstance> Instance = NewObject<CMaterialInstance>(nullptr, "DynamicMaterialInstance");
         if (Instance == nullptr)
         {
             return nullptr;
@@ -74,7 +74,7 @@ namespace Lumina
         // Parented before the slot is taken, so the slot starts from a resolved block rather than zeros.
         if (!Instance->SetParentMaterial(Parent))
         {
-            Instance->ConditionalBeginDestroy();
+            Instance->DestroyIfUnreferenced();
             return nullptr;
         }
 
@@ -336,7 +336,7 @@ namespace Lumina
         return false;
     }
 
-    template <typename TApply>
+    template <std::invocable<SMaterialParameterOverride&, uint16> TApply>
     bool CMaterialInstance::SetOverride(EMaterialParameterType Type, const FName& Name, TApply&& Apply)
     {
         if (!Material)

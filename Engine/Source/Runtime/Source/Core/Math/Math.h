@@ -30,13 +30,14 @@ namespace Lumina::Math
     }
 
     template <typename T>
+        requires std::is_integral_v<T> || std::is_enum_v<T>
     [[nodiscard]] constexpr T AlignUp(T InV, uint64 InAlignment)
     {
         return T((static_cast<uint64>(InV) + InAlignment - 1) & ~(InAlignment - 1));
     }
 
     // Generic lerp for any type with +, - and scalar multiply, while vectors resolve to the overload in VectorMath.h.
-    template<typename T>
+    template<typename T> requires (!CVec<T>)
     [[nodiscard]] constexpr T Lerp(const T& A, const T& B, float Alpha)
     {
         return A + (B - A) * Alpha;

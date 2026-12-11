@@ -14,6 +14,7 @@
 #include "Memory/MemoryTracking.h"
 #include "Paths/Paths.h"
 #include "Platform/Process/PlatformProcess.h"
+#include "Renderer/GPUProfiler.h"
 #include "Renderer/MeshletHeaderSlab.h"
 #include "Renderer/RendererUtils.h"
 #include "Renderer/ShaderCompiler.h"
@@ -40,8 +41,6 @@
 #include "World/Entity/Components/ExponentialHeightFogComponent.h"
 #include "World/Entity/Components/LocalFogVolumeComponent.h"
 #include "World/Entity/Components/LightComponent.h"
-#include "World/Entity/Components/LineBatcherComponent.h"
-#include "World/Entity/Components/TriangleBatcherComponent.h"
 #include "World/Entity/Components/AudioSourceComponent.h"
 #include "World/Entity/Components/ParticleSystemComponent.h"
 #include "World/Entity/Components/ParticleFieldComponents.h"
@@ -221,8 +220,8 @@ namespace Lumina
         {
         case EShadowQuality::Low:    return { 0.0f, 0u, 1.5f };
         case EShadowQuality::Medium: return { 1.0f, 12u, 1.5f };
-        case EShadowQuality::High:   return { 1.0f, 24u, 2.5f };
-        case EShadowQuality::Ultra:  return { 1.5f, 32u, 3.5f };
+        case EShadowQuality::High:   return { 1.0f, 20u, 2.5f };
+        case EShadowQuality::Ultra:  return { 1.5f, 24u, 3.5f };
         }
         return { 1.0f, 12u, 2.5f };
     }
@@ -302,6 +301,18 @@ namespace Lumina
         FScopedGPUMarker(FScopedGPUMarker&&) = delete;
         FScopedGPUMarker& operator=(FScopedGPUMarker&&) = delete;
     };
+    // Scopes finer than a pass cost timestamps every frame, so they are recorded only while a profiler reads them.
+    inline bool IsGPUTimingObserved()
+    {
+        #if defined(TRACY_ENABLE)
+        if (TracyIsConnected)
+        {
+            return true;
+        }
+        #endif
+        return FGPUProfiler::Get().IsEnabled();
+    }
+
     #define SCENE_MARKER_CONCAT_INNER(A, B) A##B
     #define SCENE_MARKER_CONCAT(A, B) SCENE_MARKER_CONCAT_INNER(A, B)
     #if !defined(LE_SHIPPING)

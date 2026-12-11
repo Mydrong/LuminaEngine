@@ -205,6 +205,25 @@ namespace Lumina
         return true;
     }
 
+    // A stage entry is named Name_Guid_Stage, and a profiler row should read as the material alone.
+    static FFixedString MaterialScopeLabel(FShaderH Shader)
+    {
+        const FShaderEntry* Entry = FShaderLibrary::Resolve(Shader);
+        FFixedString Label = Entry != nullptr ? *Entry->Path : "Material";
+
+        constexpr int32 GuidDashes[] = { 9, 14, 19, 24 };
+        for (int32 At = Label.Find('_'); At != Constants::kIndexNone; At = Label.Find('_', At + 1))
+        {
+            const auto IsDash = [&](int32 Offset) { return At + Offset < Label.Len() && Label[At + Offset] == '-'; };
+            if (Algo::AllOf(GuidDashes, IsDash))
+            {
+                Label.LeftInline(At);
+                break;
+            }
+        }
+        return Label;
+    }
+
     // Counts, prefix-sums and scatters, and emits the indirect args so the CPU never learns them.
     void FDefaultSceneRenderer::VisBufferClassifyPass(RHI::FCmdListH CL)
     {
@@ -466,16 +485,17 @@ namespace Lumina
         }
 
         const uint64 bVelocity = PC.VelocityUAV != RHI::kInvalidHeapSlot ? 1u : 0u;
+        const bool   bSlotScopes = IsGPUTimingObserved();
 
         for (uint32 Slot = 0; Slot < Layout.NumSlots; ++Slot)
         {
             // Specialized per slot on velocity and vertex kinds, since each unused path costs about a third of the registers.
-            const uint8  Kinds   = Slot < (uint32)BinnedDeferredSlotKinds.Num() ? BinnedDeferredSlotKinds[Slot] : 3u;
-            const uint64 Skinned = SelectSkinnedMode((Kinds & 2u) != 0u, (Kinds & 1u) != 0u);
+            const uint8  Kinds   = Slot < (uint32)BinnedDeferredSlotKinds.Num() ? BinnedDeferredSlotKinds[Slot] : (uint8)VertexKind_All;
+            const uint64 Format  = SelectVertexFormat(Kinds);
             const RHI::FSpecializationConstant DeferredConsts[] =
             {
                 RHI::FSpecializationConstant{ .ConstantID = 9u, .AsInt = bVelocity, .Type = RHI::ESpecializationConstantType::UInt32 },
-                RHI::FSpecializationConstant{ .ConstantID = 5u, .AsInt = Skinned,   .Type = RHI::ESpecializationConstantType::UInt32 },
+                RHI::FSpecializationConstant{ .ConstantID = 5u, .AsInt = Format,    .Type = RHI::ESpecializationConstantType::UInt32 },
             };
             const TSpan<const RHI::FSpecializationConstant> DeferredSpec(DeferredConsts, 2);
 
@@ -490,8 +510,16 @@ namespace Lumina
                 const FShaderH DefaultDeferred = DefaultMaterialStage(EMaterialShaderStage::Deferred);
                 SlotPipeline = GetOrCreateComputePipeline(DefaultDeferred != nullptr ? DefaultDeferred : BinnedDeferredSlotShaders[Slot], DeferredSpec);
             }
+            if (bSlotScopes)
+            {
+                RHI::CmdBeginMarker(CL, *MaterialScopeLabel(BinnedDeferredSlotShaders[Slot]));
+            }
             RHI::CmdSetPipeline(CL, SlotPipeline);
             RHI::CmdDispatchIndirect(CL, ArgsAlloc.Gpu + Slot * ArgsStride, Classify.Skip(Layout.MaterialArgsOffset + Slot * (uint32)sizeof(RHI::FDispatchIndirectArguments)));
+            if (bSlotScopes)
+            {
+                RHI::CmdEndMarker(CL);
+            }
         }
 
         RHI::CmdBarrier(CL,
@@ -861,8 +889,8 @@ namespace Lumina
     void FDefaultSceneRenderer::WaterPass(RHI::FCmdListH CL)
     {
         const FFrameData& Frame = *RenderFrame;
-        const TVector<FGPUWater>& Waters = Frame.Water.Surfaces;
-        if (Waters.IsEmpty())
+        const TVector<uint32>& GridResolutions = Frame.Water.GridResolutions;
+        if (GridResolutions.IsEmpty() || WaterRecords.Table.Count != (uint32)GridResolutions.Num())
         {
             return;
         }
@@ -929,7 +957,7 @@ namespace Lumina
 
         struct FWaterPushConstants
         {
-            RHI::TGPUSpan<FGPUWater> Waters;
+            RHI::TGPUSpan<FWaterBodyGPU> Waters;
             uint32 SceneColorIndex;
             uint32 SceneDepthIndex;
             uint32 AerialInScatterIndex;
@@ -940,7 +968,7 @@ namespace Lumina
         static_assert(sizeof(FWaterPushConstants) == 40, "FWaterPushConstants must match Includes/Water.slang.");
 
         FWaterPushConstants PC = {};
-        PC.Waters          = RHI::CopyTransientArray(Waters.GetData(), Waters.Num());
+        PC.Waters          = WaterRecords.Table;
         PC.SceneColorIndex = (uint32)SceneColor.GetResourceID();
         PC.AerialInScatterIndex     = AtmosphereTerms.AerialInScatterIndex;
         PC.AerialTransmittanceIndex = AtmosphereTerms.AerialTransmittanceIndex;
@@ -950,9 +978,9 @@ namespace Lumina
 
         const RHI::GPUPtr Args = MakeArgs(PC);
 
-        for (int32 i = 0; i < Waters.Num(); ++i)
+        for (int32 i = 0; i < GridResolutions.Num(); ++i)
         {
-            const uint32 Res = Waters[i].GridResolution;
+            const uint32 Res = GridResolutions[i];
             const uint32 VertexCount = (Res > 1u) ? (Res - 1u) * (Res - 1u) * 6u : 0u;
             if (VertexCount == 0u)
             {
@@ -1020,7 +1048,9 @@ namespace Lumina
         static_assert(sizeof(FUnderwaterPushConstants) == 16, "FUnderwaterPushConstants must match WaterUnderwater.slang.");
 
         FUnderwaterPushConstants PC = {};
-        PC.ParamsAddr      = RHI::CopyTransient(Frame.Water.Underwater);
+        FWaterUnderwaterParams Underwater = Frame.Water.Underwater;
+        Underwater.PlaneNormalAndHeight.w -= Frame.Origin.Value.y;
+        PC.ParamsAddr      = RHI::CopyTransient(Underwater);
         PC.SceneColorIndex = (uint32)SceneColor.GetResourceID();
         PC.SceneDepthIndex = (uint32)SceneDepth.GetResourceID();
 

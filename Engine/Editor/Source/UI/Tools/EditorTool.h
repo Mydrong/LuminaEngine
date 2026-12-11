@@ -205,6 +205,9 @@ namespace Lumina
         // Binds a canvas of this tool's asset that it has not opened yet, so edits made there join its history.
         virtual void AdoptNodeGraph(CEdNodeGraph* Graph) {}
 
+        // Compiles the graph this tool shows and reports the outcome, or returns false when it has no compile step.
+        virtual bool CompileNodeGraph(bool& bOutSucceeded, FString& OutLog) { return false; }
+
         virtual void OnSave() {}
         NODISCARD virtual bool IsUnsavedDocument() { return false; }
 
@@ -306,6 +309,10 @@ namespace Lumina
 
         void DrawSkeletonDebug();
         void DrawSkeletonNameLabels(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize);
+
+        // A name pill beside a marker dot at a world position, for the current window's draw list.
+        static void DrawViewportLabel(const FMatrix4& ViewProjection, const ImVec2& ViewportOrigin, const ImVec2& ViewportSize,
+                                      const FVector3& WorldPosition, const char* Text, ImU32 AccentColor);
         void DrawSkeletonDebugMenuItems();
 
         void DrawMainToolbar(const FUpdateContext& UpdateContext);

@@ -618,6 +618,9 @@ namespace Lumina::RHI
         // A failed bind leaves the previous pipeline live, and running it with this pass's arguments loses the device.
         bool bGraphicsPipelineBound = false;
         bool bComputePipelineBound  = false;
+        // What the driver holds per bind point, so binding the same pipeline again records nothing.
+        VkPipeline BoundGraphicsPipeline = VK_NULL_HANDLE;
+        VkPipeline BoundComputePipeline  = VK_NULL_HANDLE;
 
 #if !defined(LE_SHIPPING)
         // As recorded, an indirect command counting once, for RHI::Submit to sum while stats are collected.
@@ -652,6 +655,8 @@ namespace Lumina::RHI
         CommandList.CurrentViewport           = kUnsetViewport;
         CommandList.CurrentScissor            = kUnsetScissor;
         CommandList.bDepthStencilSet          = false;
+        CommandList.BoundGraphicsPipeline     = VK_NULL_HANDLE;
+        CommandList.BoundComputePipeline      = VK_NULL_HANDLE;
     }
 
     static void SetViewport(FCommandList& List, const VkViewport& Viewport)
@@ -2285,13 +2290,20 @@ namespace Lumina::RHI
             && Memory::Memcmp(Header.pipelineCacheUUID, Props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
     }
 
-    static void CreatePipelineCache(const FString& Path)
+    static void ReadPipelineCache(const FString& Path, TVector<uint8>& Data)
+    {
+        const FStringView PathView(*Path, Path.Len());
+        if (Path.IsEmpty() || !Paths::Exists(PathView) || !FileHelper::LoadFileToArray(Data, PathView))
+        {
+            Data.Reset();
+        }
+    }
+
+    static void CreatePipelineCache(const FString& Path, TVector<uint8>& Data)
     {
         GDevice->PipelineCachePath = Path;
 
-        TVector<uint8> Data;
-        const FStringView PathView(*Path, Path.Len());
-        if (!Path.IsEmpty() && Paths::Exists(PathView) && FileHelper::LoadFileToArray(Data, PathView) && !IsPipelineCacheCompatible(Data))
+        if (!Data.IsEmpty() && !IsPipelineCacheCompatible(Data))
         {
             LOG_INFO("RHI: the pipeline cache at {} was written by another driver or GPU and is ignored.", Path);
             Data.Reset();
@@ -2524,6 +2536,17 @@ namespace Lumina::RHI
             "Failed to load the Vulkan loader's entry points. The Vulkan runtime appears to be missing or corrupted.");
         std::abort();
     }
+    }
+
+    void Internal::PreloadDriver()
+    {
+        // Left open, since closing the only handle on the loader would unload the drivers its first enumeration just brought in.
+        Vulkan::FApi Api;
+        if (Api.OpenLoader())
+        {
+            uint32 Count = 0;
+            Api.EnumerateInstanceExtensionProperties(nullptr, &Count, nullptr);
+        }
     }
 
     // Returns the validation layer's spec version, or 0 when the layer is not enabled.
@@ -3196,6 +3219,13 @@ namespace Lumina::RHI
 
         GLogCopies = Global::GCommandLine != nullptr && Global::GCommandLine->Has("logcopies");
 
+        // The cache file can run to hundreds of megabytes, so it is read while the driver builds the instance and the device.
+        TVector<uint8> PipelineCacheData;
+        FThread PipelineCacheRead(FThreadOptions{ "Pipeline Cache Read" }, [&PipelineCacheData, &DeviceDesc]
+        {
+            ReadPipelineCache(DeviceDesc.PipelineCachePath, PipelineCacheData);
+        });
+
         CheckVulkanLoader(DeviceDesc);
 
         const uint32 ValidationLayerVersion = CreateInstance(DeviceDesc);
@@ -3626,7 +3656,8 @@ namespace Lumina::RHI
         }
 
         CreateBindlessLayout();
-        CreatePipelineCache(DeviceDesc.PipelineCachePath);
+        PipelineCacheRead.Join();
+        CreatePipelineCache(DeviceDesc.PipelineCachePath, PipelineCacheData);
 
         CreateTransientCommandPools();
 
@@ -8335,15 +8366,14 @@ namespace Lumina::RHI
             List.bComputePipelineBound  = false;
             return;
         }
-        Vk().CmdBindPipeline(List.CommandBuffer, PL.BindPoint, PL.Pipeline);
-        if (PL.BindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
+        const bool bCompute = PL.BindPoint == VK_PIPELINE_BIND_POINT_COMPUTE;
+        VkPipeline& Bound = bCompute ? List.BoundComputePipeline : List.BoundGraphicsPipeline;
+        if (Bound != PL.Pipeline)
         {
-            List.bComputePipelineBound = true;
+            Vk().CmdBindPipeline(List.CommandBuffer, PL.BindPoint, PL.Pipeline);
+            Bound = PL.Pipeline;
         }
-        else
-        {
-            List.bGraphicsPipelineBound = true;
-        }
+        (bCompute ? List.bComputePipelineBound : List.bGraphicsPipelineBound) = true;
     }
 
     void CmdSetScissor(FCmdListH CL, const FRect& Rect)

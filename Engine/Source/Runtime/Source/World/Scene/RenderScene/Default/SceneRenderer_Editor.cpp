@@ -611,23 +611,11 @@ namespace Lumina
             && PickerReadbackFrame - SurfaceSnapshot.SubmittedFrame > RHI::kFramesInFlight;
     }
 
-    void FDefaultSceneRenderer::ReleasePickerSlot(FPickerReadbackSlot& Slot)
-    {
-        for (RHI::FGPUAllocation* Allocation : { &Slot.Readback, &Slot.DepthReadback, &Slot.FoliageReadback })
-        {
-            if (Allocation->Gpu != 0)
-            {
-                RHI::Retire(*Allocation);
-            }
-        }
-        Slot = FPickerReadbackSlot{};
-    }
-
     void FDefaultSceneRenderer::CopyPickerRegion(RHI::FCmdListH CL, FPickerReadbackSlot& Slot, uint32 OriginX, uint32 OriginY, uint32 Width, uint32 Height)
     {
         if (Slot.Readback.Gpu == 0 || Slot.Width != Width || Slot.Height != Height)
         {
-            ReleasePickerSlot(Slot);
+            Slot = {};
             Slot.Readback = RHI::Malloc((uint64)Width * Height * sizeof(uint32), RHI::kDefaultAlign, RHI::EMemoryType::CPURead);
             RHI::SetDebugName(Slot.Readback.Gpu, "Readback.Picker");
             Slot.DepthReadback = RHI::Malloc((uint64)Width * Height * sizeof(float), RHI::kDefaultAlign, RHI::EMemoryType::CPURead);
@@ -667,9 +655,9 @@ namespace Lumina
             RHI::EAccessFlags::HostRead);
 
         const FCameraData& Camera  = RenderFrame->SceneGlobalData.CameraData;
-        Slot.InverseViewProjection = Camera.InverseView * Camera.InverseProjection;
-        Slot.InverseView           = Camera.InverseView;
-        Slot.CameraLocation        = FVector3(Camera.Location);
+        Slot.InverseView           = RenderFrame->Origin.InverseViewToWorld(Camera.InverseView);
+        Slot.InverseViewProjection = Slot.InverseView * Camera.InverseProjection;
+        Slot.CameraLocation        = RenderFrame->Origin.ToWorld(FVector3(Camera.Location));
         Slot.ImageWidth            = PickerImage.GetSizeX();
         Slot.ImageHeight           = PickerImage.GetSizeY();
         Slot.OriginX               = OriginX;
@@ -683,7 +671,7 @@ namespace Lumina
         // Freed here rather than on release, since the game thread cannot know whether a copy into it is still in flight.
         if (!bSurfaceSnapshotWanted.load(std::memory_order_acquire) && SurfaceSnapshot.Readback.Gpu != 0)
         {
-            ReleasePickerSlot(SurfaceSnapshot);
+            SurfaceSnapshot = {};
         }
 
         const FSceneImage& PickerImage = GetNamedImage(ENamedImage::Picker);

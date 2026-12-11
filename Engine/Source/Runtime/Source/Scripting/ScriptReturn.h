@@ -8,8 +8,12 @@ namespace Lumina::Scripting
     // Keeps a result too big for the managed caller's scratch, so it copies the bytes rather than calling again.
     RUNTIME_API void StashCallOverflow(const void* CallerScratch, const void* Data, size_t Bytes);
 
+    // The same for object pointers that each carry a reference, which the stash releases for any the caller never takes.
+    RUNTIME_API void StashHandedObjects(const void* CallerScratch, const void* Objects, int Count);
+
     // A string result for the managed caller, copied into its scratch with any excess stashed, returning the full byte length.
     template<typename TString>
+    requires requires(const TString& String) { { String.Len() } -> std::convertible_to<int64>; { String.GetData() } -> std::convertible_to<const char*>; }
     int ReturnStringToCaller(const TString& String, char* Buffer, int Capacity)
     {
         const int Length = static_cast<int>(String.Len());
@@ -49,6 +53,7 @@ namespace Lumina::Scripting
     struct TScriptReturn<T, true> { using Type = TScriptReturnBits<sizeof(T)>; };
 
     template<typename T>
+    requires std::is_trivially_copyable_v<T>
     FORCEINLINE typename TScriptReturn<T>::Type PackScriptReturn(const T& Value)
     {
         if constexpr (bScriptReturnNeedsPacking<T>)
