@@ -50,6 +50,24 @@ namespace Lumina::ECS
         }
     }
 
+    FSparseSet::FStorageBytes FSparseSet::GetStorageBytes() const
+    {
+        FStorageBytes Bytes;
+        Bytes.Payload = bPaged
+            ? static_cast<uint64>(PayloadPages.Num()) * GetPayloadPageSize() * ElementSize
+            : static_cast<uint64>(PackedCapacity) * ElementSize;
+        for (const FEntity* Page : SparsePages)
+        {
+            if (Page != nullptr)
+            {
+                Bytes.SparsePages += sizeof(FEntity) * SparsePageSize;
+            }
+        }
+        Bytes.Bookkeeping = SparsePages.GetAllocatedSize() + PayloadPages.GetAllocatedSize() + Dense.GetAllocatedSize()
+            + ChangeTicks.GetAllocatedSize() + AddedTicks.GetAllocatedSize() + Removals.GetAllocatedSize();
+        return Bytes;
+    }
+
     FSparseSet::~FSparseSet()
     {
         if (TypeInfo.bRuntimeLayout)

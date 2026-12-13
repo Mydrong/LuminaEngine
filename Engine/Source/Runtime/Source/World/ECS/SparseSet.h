@@ -437,6 +437,16 @@ namespace Lumina::ECS
         NODISCARD FORCEINLINE bool IsTagOnly() const { return ElementSize == 0; }
         NODISCARD FORCEINLINE uint32 GetElementSize() const { return ElementSize; }
 
+        struct FStorageBytes
+        {
+            uint64 Payload = 0;
+            uint64 SparsePages = 0;
+            uint64 Bookkeeping = 0;
+        };
+
+        // Bytes the pool's own storage holds, capacity included; heap memory a component owns is not counted.
+        NODISCARD RUNTIME_API FStorageBytes GetStorageBytes() const;
+
         class FIterator
         {
         public:
