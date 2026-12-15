@@ -626,7 +626,7 @@ namespace Lumina::Physics
             Def.indices       = reinterpret_cast<int32*>(Indices.GetData());
             Def.triangleCount = Indices.Num() / 3;
             Def.weldVertices  = true;
-            Def.identifyEdges = true;
+            Def.identifyEdges = false;
             Shape->Mesh.Reset(b3CreateMesh(&Def, nullptr, 0));
         }
 
