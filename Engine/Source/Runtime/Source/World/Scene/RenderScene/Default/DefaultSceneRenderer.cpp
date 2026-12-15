@@ -2297,7 +2297,7 @@ namespace Lumina
         }
 
         // Fixed rather than tracking the material table, so the address never moves under a readback.
-        StreamingFeedbackSlots = 4096;
+        StreamingFeedbackSlots = 65536;
         const uint64 Bytes     = (uint64)StreamingFeedbackSlots * sizeof(uint32);
 
         StreamingFeedbackBuffer = CreateSceneBuffer(Bytes, "Streaming.Feedback");
