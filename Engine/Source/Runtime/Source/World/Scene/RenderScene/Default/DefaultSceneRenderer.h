@@ -539,6 +539,7 @@ namespace Lumina
                 // Retained records changed this frame, uploaded once before the first view culls.
                 TVector<FSceneLightSet::FUpload> RetainedUploads;
                 uint32                           RetainedCapacity = 0;
+                uint32                           NumLocalLights = 0;
                 bool                             bRetainedUploadPending = false;
                 bool                             bAnyLocalContact = false;
                 TArray<FLightShadowData, MAX_SHADOWS> Shadows = {};
@@ -978,6 +979,8 @@ namespace Lumina
             FSceneBuffer                                    LightGridBuffer     = FSceneBuffer("View.LightGrid", kSceneBufferGrowth);
             // A new grid buffer holds garbage counters, so it is zeroed before its first cull.
             bool                                            bLightGridFresh     = true;
+            // Set once a full cull has left the grid empty of local lights, which holds until one appears.
+            bool                                            bLightGridSunOnly   = false;
             // Drives both the jitter parity and the history ping-pong, so the two cannot disagree.
             uint32                                          TemporalFrameIndex       = 0;
             uint32                                          PendingTemporalFrameIndex = 0;
@@ -1459,6 +1462,9 @@ namespace Lumina
         // Slot the neighborhood blend writes this frame; the resolve reads the other one as history.
         ENamedImage GetTemporalCurrentImage() const;
         ENamedImage GetTemporalHistoryImage() const;
+        // The built-in TAA's output is the history it writes this frame, so post reads that rather than a second copy.
+        ENamedImage GetTemporalAAWrittenImage() const;
+        ENamedImage GetTemporalAAReadImage() const;
         static FVector2 GetTemporalJitterNDC(const FSceneView& View, uint32 FrameIndex);
         // How many jitter positions one cycle visits, two for T2x and the upscaler's count for a temporal upscaler.
         static uint32 GetTemporalPhaseCount(const FSceneView& View);

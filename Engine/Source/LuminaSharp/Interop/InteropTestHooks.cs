@@ -366,10 +366,10 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_VectorBindingInts(int Count, int* OutFirst, int* OutLast, int* OutCalls)
     {
-        CInteropTestLibrary.ResetMakeRangeCallCount();
-        int[] Values = CInteropTestLibrary.MakeRange(Count);
+        InteropTest.ResetMakeRangeCallCount();
+        int[] Values = InteropTest.MakeRange(Count);
 
-        *OutCalls = CInteropTestLibrary.GetMakeRangeCallCount();
+        *OutCalls = InteropTest.GetMakeRangeCallCount();
         *OutFirst = Values.Length > 0 ? Values[0] : -1;
         *OutLast = Values.Length > 0 ? Values[Values.Length - 1] : -1;
         return Values.Length;
@@ -380,10 +380,10 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_StringBinding(int Length, int* OutCalls, int* OutFirst, int* OutLast)
     {
-        CInteropTestLibrary.ResetMakeNameCallCount();
-        string Value = CInteropTestLibrary.MakeName(Length);
+        InteropTest.ResetMakeNameCallCount();
+        string Value = InteropTest.MakeName(Length);
 
-        *OutCalls = CInteropTestLibrary.GetMakeNameCallCount();
+        *OutCalls = InteropTest.GetMakeNameCallCount();
         *OutFirst = Value.Length > 0 ? Value[0] : -1;
         *OutLast = Value.Length > 0 ? Value[Value.Length - 1] : -1;
         return Value.Length;
@@ -394,7 +394,7 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_VectorBindingEntities(int Count, uint* OutLast)
     {
-        var Values = CInteropTestLibrary.MakeEntityRange(Count);
+        var Values = InteropTest.MakeEntityRange(Count);
         *OutLast = Values.Length > 0 ? Values[Values.Length - 1].Id : 0;
         return Values.Length;
     }
@@ -404,7 +404,7 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_ObjectArrayBinding(int Count, int* OutIdentical)
     {
-        Lumina.CInteropTestLibrary[] Values = CInteropTestLibrary.MakeObjectRange(Count);
+        Lumina.CInteropTestObject[] Values = InteropTest.MakeObjectRange(Count);
 
         bool Identical = true;
         for (int Index = 1; Index < Values.Length; ++Index)
@@ -420,7 +420,7 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_StrongReturnHandsItsReferenceOver(long* OutHandle)
     {
-        Lumina.CInteropTestLibrary? Made = CInteropTestLibrary.MakeOwnedObject();
+        Lumina.CInteropTestObject? Made = InteropTest.MakeOwnedObject();
         if (Made == null || !Made.IsValid)
         {
             return 0;
@@ -435,9 +435,9 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_StrongRangeHandsItsReferencesOver(int Count, long* OutFirst, long* OutLast)
     {
-        Lumina.CInteropTestLibrary[] Made = CInteropTestLibrary.MakeOwnedObjectRange(Count);
+        Lumina.CInteropTestObject[] Made = InteropTest.MakeOwnedObjectRange(Count);
         int Alive = 0;
-        foreach (Lumina.CInteropTestLibrary Element in Made)
+        foreach (Lumina.CInteropTestObject Element in Made)
         {
             Alive += Element.IsValid ? 1 : 0;
         }
@@ -446,7 +446,7 @@ internal static unsafe class InteropTestHooks
             *OutFirst = Native.ObjectGetHandle(Made[0].Handle);
             *OutLast = Native.ObjectGetHandle(Made[Made.Length - 1].Handle);
         }
-        foreach (Lumina.CInteropTestLibrary Element in Made)
+        foreach (Lumina.CInteropTestObject Element in Made)
         {
             Element.Dispose();
         }
@@ -458,12 +458,12 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_ClassHandleRoundTrip()
     {
-        Lumina.TSubclassOf<Lumina.CInteropTestLibrary> Class = CInteropTestLibrary.StaticClass();
+        Lumina.TSubclassOf<Lumina.CInteropTestObject> Class = CInteropTestObject.StaticClass();
         if (!Class.IsValid)
         {
             return 0;
         }
-        return CInteropTestLibrary.ReadClassName(Class) == "CInteropTestLibrary" ? 1 : 0;
+        return InteropTest.ReadClassName(Class) == "CInteropTestObject" ? 1 : 0;
     }
 
     // A handle struct is how a non-reflectable native pointer crosses, so all 64 bits have to survive both ways.
@@ -471,19 +471,19 @@ internal static unsafe class InteropTestHooks
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static ulong Test_HandleStructRoundTrip(ulong Value)
     {
-        Lumina.SUIElement Handle = CInteropTestLibrary.MakeHandle(Value);
+        Lumina.SUIElement Handle = InteropTest.MakeHandle(Value);
         if (Handle.Handle != Value || Handle.IsValid != (Value != 0))
         {
             return 0;
         }
-        return CInteropTestLibrary.ReadHandle(Handle);
+        return InteropTest.ReadHandle(Handle);
     }
 
     [ManagedExport]
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     public static int Test_VectorBindingStructs(int Count, float* OutLastY)
     {
-        FVector3[] Values = CInteropTestLibrary.MakeVectorRange(Count);
+        FVector3[] Values = InteropTest.MakeVectorRange(Count);
         *OutLastY = Values.Length > 0 ? Values[Values.Length - 1].Y : 0.0f;
         return Values.Length;
     }
@@ -509,7 +509,7 @@ internal static unsafe class InteropTestHooks
     {
         CallbackPayload = 0xFFFFFFFFUL;
         CallbackRuns = 0;
-        return ScriptCallback.OfFloat((float Value) =>
+        return ScriptCallback.Of((float Value) =>
         {
             CallbackPayload = (ulong)(long)(Value * 1000.0f);
             ++CallbackRuns;
@@ -918,7 +918,7 @@ internal static unsafe class InteropTestHooks
             ? default
             : new Lumina.SInteropOpaqueStruct(Storage);
 
-        return CInteropTestLibrary.ReadOpaqueValue(Opaque);
+        return InteropTest.ReadOpaqueValue(Opaque);
     }
 
     private static IntPtr DelegateProbeHost;
@@ -1343,6 +1343,38 @@ internal static unsafe class InteropTestHooks
         }
     }
 
+    // Failure bits for typed extension lookup on an asset that starts with none, leaving one derived extension at NewLevel.
+    [ManagedExport]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    public static int Test_AssetExtensionLookup(IntPtr Asset, int NewLevel)
+    {
+        var Target = new Lumina.CAsset(Asset);
+        int Failures = 0;
+        if (Target.TryGetExtension<Lumina.SInteropTestExtension>() != null)
+        {
+            Failures |= 1;
+        }
+        Target.FindOrAddExtension<Lumina.SInteropTestDerivedExtension>().Level = NewLevel;
+        if (Target.TryGetExtension<Lumina.SInteropTestExtension>()?.Level != NewLevel)
+        {
+            Failures |= 2;
+        }
+        Target.FindOrAddExtension<Lumina.SInteropTestDerivedExtension>();
+        if (Target.ExtensionCount != 1)
+        {
+            Failures |= 4;
+        }
+        try
+        {
+            Target.GetExtension<Lumina.SInteropOpaqueStruct>();
+            Failures |= 8;
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        return Failures;
+    }
+
     // On its first row the walk removes the doomed rows' second component and grows that pool, then sums what every row reads.
     [ManagedExport]
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
@@ -1455,6 +1487,31 @@ internal static unsafe class InteropTestHooks
         OutValue[2] = TweenValue.Z;
         *OutFinished = TweenFinished;
         *OutLoops = TweenLoops;
+    }
+
+    private static int TimerOneShots;
+    private static int TimerRepeats;
+
+    private static void CountOneShot() => ++TimerOneShots;
+
+    // Sets timers by passing a method and a lambda straight to SetTimer, the way gameplay scripts write it.
+    [ManagedExport]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    public static uint Test_TimerFromMethods(IntPtr World)
+    {
+        var Target = new Lumina.CWorld(World);
+        TimerOneShots = 0;
+        TimerRepeats = 0;
+        Target.Timers.SetTimer(0.2f, CountOneShot);
+        return Target.Timers.SetTimer(0.5f, () => ++TimerRepeats, bLoop: true, FirstDelay: 1.0f).Id;
+    }
+
+    [ManagedExport]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    public static void Test_TimerRead(int* OutOneShots, int* OutRepeats)
+    {
+        *OutOneShots = TimerOneShots;
+        *OutRepeats = TimerRepeats;
     }
 
     // Reads what native queued through fresh readers, then sends three script pings for the next hook to read back.

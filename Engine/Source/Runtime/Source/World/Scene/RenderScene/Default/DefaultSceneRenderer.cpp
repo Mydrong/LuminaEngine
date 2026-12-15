@@ -369,7 +369,8 @@ namespace Lumina
         LUMINA_PROFILE_SCOPE();
         FFrameSegments Segments;
         Segments.CL                = OpenSceneCommandList(RHI::EQueueType::Graphics);
-        Segments.bAsyncCompute     = IsAsyncComputeEnabled();
+        // Compute carries only the GTAO trace, and without it the queue handoff costs more than the overlap it buys.
+        Segments.bAsyncCompute     = IsAsyncComputeEnabled() && IsGTAOEnabled();
         Segments.bCullOnCompute    = Segments.bAsyncCompute && ShouldCullOnCompute(Frame);
         Segments.bLateSceneReaders = !Frame.Views.CaptureViews.IsEmpty() || Frame.ReflectionProbes.BakingProbe >= 0
                                   || HasRenderCallbacks(ERenderStage::AfterPostProcess) || HasRenderCallbacks(ERenderStage::Overlay);
@@ -898,10 +899,16 @@ namespace Lumina
         {
             TerrainCullPass(CL);
         }
-        VisBufferPass(CL, CurrentCameraEarlyView, /*bClear*/ true);
+        {
+            SCENE_GPU_SCOPE(CL, "VisBuffer Early");
+            VisBufferPass(CL, CurrentCameraEarlyView, /*bClear*/ true);
+        }
         LightCullPass(CL);
         LightFunctionPass(CL);
-        EnvironmentPass(CL);
+        {
+            SCENE_GPU_SCOPE(CL, "Environment");
+            EnvironmentPass(CL);
+        }
         if (CaptureHas(ECaptureFeature::Decals))
         {
             DecalPass(CL);
@@ -919,6 +926,7 @@ namespace Lumina
         }
         if (bSky)
         {
+            SCENE_GPU_SCOPE(CL, "Aerial Perspective");
             AerialPerspectivePass(CL);
         }
         if (bVolumetrics)
@@ -931,6 +939,7 @@ namespace Lumina
         }
         if (bSky)
         {
+            SCENE_GPU_SCOPE(CL, "Atmosphere Composite");
             AtmosphereCompositePass(CL);
         }
         if (bTranslucency)
@@ -946,7 +955,10 @@ namespace Lumina
             BloomPass(CL);
             AutoExposurePass(CL);
         }
-        ToneMappingPass(CL);
+        {
+            SCENE_GPU_SCOPE(CL, "Tone Mapping");
+            ToneMappingPass(CL);
+        }
         if (bPostProcess)
         {
             PostProcessMaterialPass(CL);
@@ -955,6 +967,7 @@ namespace Lumina
         // No T2x on a capture; it has no jitter sequence of its own and would resolve against another view.
         if (CaptureHas(ECaptureFeature::AntiAliasing) && IsSMAAEnabledFor(*CurrentView))
         {
+            SCENE_GPU_SCOPE(CL, "SMAA");
             SMAAEdgeDetectionPass(CL);
             SMAABlendWeightPass(CL);
             SMAANeighborhoodBlendPass(CL);
@@ -1179,6 +1192,18 @@ namespace Lumina
     {
         const uint32 Parity = CurrentView != nullptr ? (CurrentView->TemporalFrameIndex & 1u) : 0u;
         return Parity == 0u ? ENamedImage::TemporalHistoryB : ENamedImage::TemporalHistoryA;
+    }
+
+    FDefaultSceneRenderer::ENamedImage FDefaultSceneRenderer::GetTemporalAAWrittenImage() const
+    {
+        const uint32 Parity = CurrentView != nullptr ? (CurrentView->TemporalFrameIndex & 1u) : 0u;
+        return Parity == 0u ? ENamedImage::TemporalAAHistoryA : ENamedImage::TemporalAAHistoryB;
+    }
+
+    FDefaultSceneRenderer::ENamedImage FDefaultSceneRenderer::GetTemporalAAReadImage() const
+    {
+        const uint32 Parity = CurrentView != nullptr ? (CurrentView->TemporalFrameIndex & 1u) : 0u;
+        return Parity == 0u ? ENamedImage::TemporalAAHistoryB : ENamedImage::TemporalAAHistoryA;
     }
 
     FVector2 FDefaultSceneRenderer::GetTemporalJitterNDC(const FSceneView& View, uint32 FrameIndex)
@@ -1729,7 +1754,7 @@ namespace Lumina
         {
             View.bTemporalHistoryValid = false;
         }
-        Want(ENamedImage::UpscaledHDR,      IsUpscalingView(View), /*bMipUAVs*/ true);
+        Want(ENamedImage::UpscaledHDR,      IsUpscalingView(View) && !bBuiltInTAA, /*bMipUAVs*/ true);
 
         const bool bGTAO = IsGTAOEnabled();
         Want(ENamedImage::GTAOWorkingDepth, bGTAO, /*bMipUAVs*/ true);

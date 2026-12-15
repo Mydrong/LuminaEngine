@@ -1785,14 +1785,14 @@ namespace Lumina
 		AddWarning(Warning);
 	}
 
-	void FMaterialCompiler::TextureSample(const FString& ID, CTexture* Texture, CMaterialInput* Input, CEdGraphNode* Node, FStringView SamplerName)
+	void FMaterialCompiler::TextureSample(const FString& ID, CTexture* Texture, CMaterialInput* Input, CEdGraphNode* Node, FStringView SamplerName, EMaterialSampleColorSpace ColorSpace)
 	{
 		if (!CheckSampledTexture(ID, Texture, Node))
 		{
 			return;
 		}
 
-		SampleTexture2D(ID, Texture, GetTypedInputValue(Input, "float2(UV0)"), Node, SamplerName);
+		SampleTexture2D(ID, Texture, GetTypedInputValue(Input, "float2(UV0)"), Node, SamplerName, ColorSpace);
 	}
 
 	bool FMaterialCompiler::CheckSampledTexture(const FString& ID, CTexture* Texture, CEdGraphNode* Node)
@@ -1813,7 +1813,49 @@ namespace Lumina
 		return false;
 	}
 
-	void FMaterialCompiler::SampleTexture2D(const FString& ID, CTexture* Texture, const FInputValue& UVValue, CEdGraphNode* Node, FStringView SamplerName)
+	void FMaterialCompiler::ApplySampleColorSpace(const FString& ID, const CTexture* Texture, EMaterialSampleColorSpace ColorSpace)
+	{
+		if (Texture == nullptr)
+		{
+			return;
+		}
+
+		const bool bCookedAsNormalMap = Texture->ColorSpace == ETextureColorSpace::NormalMap;
+		if (ColorSpace == EMaterialSampleColorSpace::FromTexture)
+		{
+			ColorSpace = bCookedAsNormalMap ? EMaterialSampleColorSpace::NormalMap : EMaterialSampleColorSpace::FromTexture;
+		}
+
+		const bool bSamplesDecoded = Texture->SamplesLinearColor();
+		switch (ColorSpace)
+		{
+		case EMaterialSampleColorSpace::SRGB:
+			if (!bSamplesDecoded)
+			{
+				GetActiveChunk().Append(ID + ".rgb = TextureSRGBToLinear(" + ID + ".rgb);\n");
+			}
+			break;
+		case EMaterialSampleColorSpace::Linear:
+			if (bSamplesDecoded)
+			{
+				GetActiveChunk().Append(ID + ".rgb = TextureLinearToSRGB(" + ID + ".rgb);\n");
+			}
+			break;
+		case EMaterialSampleColorSpace::NormalMap:
+			if (bSamplesDecoded)
+			{
+				GetActiveChunk().Append(ID + ".rgb = TextureLinearToSRGB(" + ID + ".rgb);\n");
+			}
+			// Rebuilt even when the texture stores blue, since BC5 has none and a rebuilt Z is unit length either way.
+			GetActiveChunk().Append(ID + ".b = sqrt(saturate(1.0 - dot(" + ID + ".rg * 2.0 - 1.0, " + ID + ".rg * 2.0 - 1.0))) * 0.5 + 0.5;\n");
+			GetActiveChunk().Append(ID + ".a = 1.0;\n");
+			break;
+		default:
+			break;
+		}
+	}
+
+	void FMaterialCompiler::SampleTexture2D(const FString& ID, CTexture* Texture, const FInputValue& UVValue, CEdGraphNode* Node, FStringView SamplerName, EMaterialSampleColorSpace ColorSpace)
 	{
 		FString UVStr;
 		if (UVValue.ComponentCount >= 2)
@@ -1840,6 +1882,7 @@ namespace Lumina
 		{
 			GetActiveChunk().Append("float4 " + ID + " = SampleTexture2DLevel(GetMaterialTexture(MaterialIndex, "
 				+ Format("{}", Index) + "), " + SamplerStr + ", " + UVStr + ", 0.0);\n");
+			ApplySampleColorSpace(ID, Texture, ColorSpace);
 			return;
 		}
 
@@ -1856,6 +1899,7 @@ namespace Lumina
 		WarnUVGradientFallback(UVValue, Node);
 
 		GetActiveChunk().Append("float4 " + ID + " = SampleTexture2DAuto(GetMaterialTexture(MaterialIndex, " + Format("{}", Index) + "), " + SamplerStr + ", " + UVStr + ", " + Ddx + ", " + Ddy + ");\n");
+		ApplySampleColorSpace(ID, Texture, ColorSpace);
 	}
 
 	void FMaterialCompiler::AtlasSpriteSample(const FString& ID, CTextureAtlas* Atlas, const FName& SpriteName, CMaterialInput* Input, CEdGraphNode* Node, FStringView SamplerName)
@@ -1919,7 +1963,7 @@ namespace Lumina
 		SampleTexture2D(ID, Atlas, SpriteValue, Node, SamplerName);
 	}
 
-	void FMaterialCompiler::TextureSampleParameter(const FString& ID, const FName& ParamID, CTexture* Texture, CMaterialInput* Input, CEdGraphNode* Node, FStringView SamplerName)
+	void FMaterialCompiler::TextureSampleParameter(const FString& ID, const FName& ParamID, CTexture* Texture, CMaterialInput* Input, CEdGraphNode* Node, FStringView SamplerName, EMaterialSampleColorSpace ColorSpace)
 	{
 		FInputValue UVValue = GetTypedInputValue(Input, "float2(UV0)");
 
@@ -1948,6 +1992,7 @@ namespace Lumina
 		{
 			GetActiveChunk().Append("float4 " + ID + " = SampleTexture2DLevel(GetMaterialTexture(MaterialIndex, "
 				+ Format("{}", Index) + "), " + SamplerStr + ", " + UVStr + ", 0.0);\n");
+			ApplySampleColorSpace(ID, Texture, ColorSpace);
 			return;
 		}
 
@@ -1964,6 +2009,7 @@ namespace Lumina
 		WarnUVGradientFallback(UVValue, Node);
 
 		GetActiveChunk().Append("float4 " + ID + " = SampleTexture2DAuto(GetMaterialTexture(MaterialIndex, " + Format("{}", Index) + "), " + SamplerStr + ", " + UVStr + ", " + Ddx + ", " + Ddy + ");\n");
+		ApplySampleColorSpace(ID, Texture, ColorSpace);
 	}
 
 	void FMaterialCompiler::TextureSampleArray(CMaterialGraphNode* Node, int32 TextureIndex, uint32 NumLayers,

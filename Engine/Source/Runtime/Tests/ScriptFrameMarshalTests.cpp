@@ -43,6 +43,8 @@
 #include "World/World.h"
 #include "World/Subsystems/SpawnSubsystem.h"
 #include "World/Subsystems/TweenManager.h"
+#include "World/Subsystems/TimerManager.h"
+#include "World/Subsystems/TimerSubsystem.h"
 
 using namespace Lumina;
 
@@ -875,6 +877,22 @@ TEST_F(FFrameMarshalTest, InstancedStructGetThrowsAndTryGetReportsAMismatch)
     EXPECT_FLOAT_EQ(static_cast<SInteropOpaqueStruct*>(Instanced.GetMutableMemory())->Value, 4.5f) << "a write through Get lands in place";
 }
 
+TEST_F(FFrameMarshalTest, ScriptsFindAndAddAssetExtensions)
+{
+    auto* Run = (int32(*)(void*, int32))DotNet::ResolveManagedExport("Test_AssetExtensionLookup");
+    ASSERT_NE(Run, nullptr);
+
+    RegisterPendingTypes();
+    const TStrongObjectPtr<CDataTable> Asset(NewObject<CDataTable>(nullptr, NAME_None, FGuid::New(), OF_Transient));
+
+    // Bits are an extension found too early, a base lookup missing the derived one, a duplicate add, and Get not throwing.
+    const int32 Failures = Run(Asset.Get(), 12);
+    EXPECT_EQ(Failures, 0) << "failure bits 0x" << std::hex << Failures;
+    const SInteropTestDerivedExtension* Added = Asset->FindExtension<SInteropTestDerivedExtension>();
+    ASSERT_NE(Added, nullptr);
+    EXPECT_EQ(Added->Level, 12);
+}
+
 TEST_F(FFrameMarshalTest, AScriptMintedOptionalRoundTripsThroughTheDispatcher)
 {
     auto* MakeTarget = (FMakeTargetFn)DotNet::ResolveManagedExport("Test_MakeMarshalTarget");
@@ -1448,7 +1466,7 @@ TEST_F(FFrameMarshalTest, AnOpaqueStructCrossesAsAFunctionArgument)
     Opaque.Value = 2.5f;
 
     EXPECT_FLOAT_EQ(Read(&Opaque), 6.5f) << "the callee did not see the struct the wrapper views";
-    const float Default = CInteropTestLibrary::ReadOpaqueValue(SInteropOpaqueStruct{});
+    const float Default = InteropTest::ReadOpaqueValue(SInteropOpaqueStruct{});
     EXPECT_FLOAT_EQ(Read(nullptr), Default) << "a null wrapper has to stand in as a default, not crash";
 }
 
@@ -2016,6 +2034,50 @@ TEST_F(FFrameMarshalTest, ScriptTweenBuilderDrivesEveryStepKind)
     EXPECT_NEAR(Registry.Get<SBuoyancyComponent>(Entity).Buoyancy, 2.0f, 1e-3f);
     EXPECT_NEAR(Registry.Get<ECS::Read<STransformComponent>>(Entity).GetScale().x, 1.0f, 1e-3f) << "the punch settles";
     EXPECT_NEAR(Value[2], 0.0f, 1e-3f);
+}
+
+// A script passes a method or a lambda straight to SetTimer, and both fire on world time.
+TEST_F(FFrameMarshalTest, ScriptTimersTakeMethodsAndLambdas)
+{
+    using FSetFn = uint32(*)(void*);
+    using FReadFn = void(*)(int32*, int32*);
+    auto* Set = (FSetFn)DotNet::ResolveManagedExport("Test_TimerFromMethods");
+    auto* Read = (FReadFn)DotNet::ResolveManagedExport("Test_TimerRead");
+    ASSERT_NE(Set, nullptr);
+    ASSERT_NE(Read, nullptr);
+
+    RegisterPendingTypes();
+    TStrongObjectPtr<CWorld> World(NewObject<CWorld>(nullptr, FName("ScriptTimerWorld"), FGuid::New(), OF_Transient));
+    CTimerSubsystem* Timers = World->GetTimers();
+    FTimerManager& Manager = Timers->GetTimerManager();
+    STimerHandle Repeating;
+    Repeating.Id = Set(World.Get());
+
+    auto Advance = [&](int32 Steps)
+    {
+        for (int32 i = 0; i < Steps; ++i)
+        {
+            Manager.Tick(0.1f);
+            Manager.FireDue();
+        }
+    };
+
+    int32 OneShots = 0;
+    int32 Repeats = 0;
+    Advance(3);
+    Read(&OneShots, &Repeats);
+    EXPECT_EQ(OneShots, 1);
+    EXPECT_EQ(Repeats, 0);
+
+    Advance(13);
+    Read(&OneShots, &Repeats);
+    EXPECT_EQ(OneShots, 1) << "a one-shot fires once";
+    EXPECT_EQ(Repeats, 2) << "the first fire waits FirstDelay, then every Rate";
+
+    Timers->Clear(Repeating);
+    Advance(10);
+    Read(&OneShots, &Repeats);
+    EXPECT_EQ(Repeats, 2) << "a cleared timer stops";
 }
 
 // A C# struct cannot inherit, so a strategy is picked by the interface it implements and called through it.

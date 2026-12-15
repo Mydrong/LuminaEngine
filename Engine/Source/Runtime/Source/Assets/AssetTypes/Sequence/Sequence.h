@@ -5,10 +5,11 @@
 
 #include "Assets/AssetTypes/Curve/CurveAsset.h"
 #include "Audio/AudioTypes.h"
+#include "World/Entity/Components/CameraComponent.h"
 #include "Containers/Vector.h"
 #include "Containers/Name.h"
 #include "Core/Math/Math.h"
-#include "Core/Object/Object.h"
+#include "Assets/Asset.h"
 #include "Core/Object/ObjectHandleTyped.h"
 #include "Sequence.generated.h"
 
@@ -459,7 +460,7 @@ namespace Lumina
         struct FPlayingShake
         {
             const CSequenceTrack* Track = nullptr;
-            uint32                Handle = 0;
+            SCameraShakeHandle    Handle;
         };
         TVector<FPlayingShake>       Shakes;
 
@@ -489,13 +490,11 @@ namespace Lumina
     };
 
     REFLECT()
-    class RUNTIME_API CSequence : public CObject
+    class RUNTIME_API CSequence : public CAsset
     {
         GENERATED_BODY()
 
     public:
-
-        bool IsAsset() const override { return true; }
 
         PROPERTY(Editable, ClampMin = 0.0f, Category = "Sequence")
         float Duration = 5.0f;
