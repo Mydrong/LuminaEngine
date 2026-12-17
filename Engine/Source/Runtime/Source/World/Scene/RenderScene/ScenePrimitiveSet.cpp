@@ -274,22 +274,6 @@ namespace Lumina
         return Record != nullptr && Record->Entity == Entity.Value ? Record->Links[(uint32)Source] : Constants::kIndexNoneU32;
     }
 
-    uint8 FScenePrimitiveSet::GetSourceMask(ECS::FEntity Entity) const
-    {
-        const FEntityRecord* Record = EntityRecords.Find(Entity);
-        if (Record == nullptr || Record->Entity != Entity.Value)
-        {
-            return 0u;
-        }
-
-        uint8 Mask = 0u;
-        for (uint32 s = 0; s < kLinkedSources; ++s)
-        {
-            Mask |= (Record->Links[s] != Constants::kIndexNoneU32) ? (uint8)(1u << s) : (uint8)0u;
-        }
-        return Mask;
-    }
-
     void FScenePrimitiveSet::SetLink(ECS::FEntity Entity, EPrimitiveSource Source, uint32 Index)
     {
         DEBUG_ASSERT((uint32)Source < kLinkedSources);
@@ -1470,7 +1454,8 @@ namespace Lumina
             FInstanceStatic NewStatic = {};
             NewStatic.MeshletHeaderSlot     = Prim.MeshletHeaderSlot;
             NewStatic.CustomData            = Prim.CustomData;
-            NewStatic.MaterialIndex         = Binding.MaterialIndex;
+            NewStatic.MaterialIndex         = s < (uint32)Prim.OverrideSlots.Num() && Prim.OverrideSlots[s].IsValid()
+                                            ? (uint32)Prim.OverrideSlots[s].GetSlot() : Binding.MaterialIndex;
             NewStatic.EntityID              = Prim.Entity.Value;
             NewStatic.SkinnedIndex          = Binding.SkinnedIndex;
             // Owned by AssignMeshletVisibility, which a rebuilt payload must not undo.

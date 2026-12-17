@@ -2,7 +2,6 @@
 #include "DynamicMeshComponent.h"
 
 #include "Assets/AssetTypes/Material/MaterialInterface.h"
-#include "Assets/AssetTypes/Material/MaterialInstance.h"
 #include "Assets/AssetTypes/Mesh/Mesh.h"
 #include "Core/Math/SIMD/PackHalf.h"
 #include "Core/Object/ObjectCore.h"
@@ -139,16 +138,6 @@ namespace Lumina
         return *BuildData;
     }
 
-    CMaterialInstance* SDynamicMeshComponent::CreateDynamicMaterialInstance(uint32 Slot)
-    {
-        const TStrongObjectPtr<CMaterialInstance> Dynamic = MeshComponentUtils::MakeDynamicMaterialInstance(GetMaterialForSlot(Slot));
-        if (Dynamic != nullptr)
-        {
-            SetMaterialAtSlot(Dynamic.Get(), Slot);
-        }
-        return Dynamic.Get();
-    }
-
     CMaterialInterface* SDynamicMeshComponent::GetMaterialForSlot(uint32 Slot) const
     {
         if (Slot < static_cast<uint32>(MaterialOverrides.Num()))
@@ -212,6 +201,7 @@ namespace Lumina
         {
             // -1 means unassigned, and reading it unsigned keeps it out of range of any slot.
             const uint32 Slot = (uint32)Geometry[i].MaterialIndex;
+            Data.Surfaces[i].MaterialSlot = Geometry[i].MaterialIndex;
             if (!MeshResolve::ResolveSurfaceMaterial(Data.Surfaces[i], GetMaterialForSlot(Slot), Data.Resource->UsesDerivedTangents()))
             {
                 bAllReady = false;
@@ -569,7 +559,7 @@ namespace Lumina
             return NewData;
         }
 
-        // Low priority, so the frame's own jobs run first.
+        // Background, since a thread waiting on its own jobs helps every other band and would take a whole build into its frame.
         TSharedPtr<FDynamicMeshBuildJob> SpawnBuild(TSharedPtr<FDynamicMeshBuildData> Data, const FMeshBuildOptions& Options, bool bUpload, bool bKeepCPUMeshletData,
                                                     bool bKeepSettleSource)
         {
@@ -581,7 +571,7 @@ namespace Lumina
 
             TSharedPtr<FDynamicMeshBuildJob> Job = MakeShared<FDynamicMeshBuildJob>();
             Job->SourceTriangles = Data->Indices.Num() / 3;
-            Jobs::Spawn(Jobs::EJobPriority::Low,
+            Jobs::Spawn(Jobs::EJobPriority::Background,
                 [](TSharedPtr<FDynamicMeshBuildJob> Target, TSharedPtr<FDynamicMeshBuildData> Source, FMeshBuildOptions InOptions, bool bInUpload, bool bInKeepCPU,
                    bool bInKeepSettle) -> Jobs::TTask<void>
                 {
@@ -691,4 +681,5 @@ namespace Lumina
         ResolveMaterialsInto(*Built);
         PublishRenderData(Move(Built));
     }
+
 }

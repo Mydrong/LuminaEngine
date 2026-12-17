@@ -514,23 +514,6 @@ namespace Lumina::Platform
         return FString(Buffer, IntCastChecked<int32>(Length));
     }
 
-    const TCHAR* BaseDir()
-    {
-        static char Buffer[PATH_MAX] = {};
-
-        if (Buffer[0] == 0)
-        {
-            const ssize_t Length = ::readlink("/proc/self/exe", Buffer, sizeof(Buffer) - 1);
-
-            if (Length > 0)
-            {
-                Buffer[Length] = '\0';
-            }
-        }
-
-        return Buffer;
-    }
-
     const TCHAR* ExecutableName(bool bRemoveExtension)
     {
         static char Buffer[PATH_MAX];
@@ -698,6 +681,11 @@ namespace Lumina::Platform
             ::close(static_cast<int>(reinterpret_cast<intptr_t>(Lock.Handle) - 1));
             Lock.Handle = nullptr;
         }
+    }
+
+    uint32 GetThisProcessId()
+    {
+        return (uint32)::getpid();
     }
 
     bool FocusProcessWindow(uint32 /*ProcessId*/)

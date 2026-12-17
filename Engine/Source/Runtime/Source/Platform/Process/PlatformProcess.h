@@ -86,6 +86,8 @@ namespace Lumina::Platform
     // Restores and raises the process's main window. False when it has none or the OS refused the focus change.
     RUNTIME_API bool FocusProcessWindow(uint32 ProcessId);
 
+    NODISCARD RUNTIME_API uint32 GetThisProcessId();
+
     // Whether the OS focus is on any window of this process, a floating tool window or a dialog included. True where the platform cannot tell.
     RUNTIME_API bool IsProcessForeground();
 
@@ -121,8 +123,6 @@ namespace Lumina::Platform
     RUNTIME_API void GetAddressSpaceStats(FAddressSpaceStats& Out, bool bIncludeHeaps);
 
 
-    RUNTIME_API const TCHAR* BaseDir();
-    
     RUNTIME_API FVoidFuncPtr LumGetProcAddress(void* Handle, const char* Procedure);
     RUNTIME_API void* LoadLibraryWithSearchPaths(const FString& Filename, const TVector<FString>& SearchPaths);
 
