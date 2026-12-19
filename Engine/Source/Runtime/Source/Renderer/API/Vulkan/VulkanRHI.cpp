@@ -573,11 +573,27 @@ namespace Lumina::RHI
 #if defined(TRACY_ENABLE)
     static tracy::VkCtx* GTracyGPUContexts[3] = {};
     static tracy::VkCtx* GTracyOwnedContexts[3] = {};
+    static FMutex GTracyGPUContextMutexes[3];
+    static std::atomic<bool> GTracyComputeNeedsDrain = false;
 
     // The graphics context, for the paths that are graphics-only by construction (present/collect).
     static tracy::VkCtx*& GTracyGPUContext = GTracyGPUContexts[0];
 
     static constexpr uint32 kMaxGPUZoneDepth = 16;
+
+    struct FTracyGpuMarker
+    {
+        uint64_t SrcLoc  = 0;
+        int64_t  CpuTime = 0;
+        uint32_t Thread  = 0;
+        uint16_t QueryId = 0;
+        bool     bBegin  = false;
+    };
+
+    static uint32 GetTracyGPUContextMutexIndex(EQueueType Queue)
+    {
+        return GTracyOwnedContexts[(uint32)Queue] != nullptr ? (uint32)Queue : 0u;
+    }
 #endif
 
 #if defined(LUMINA_WITH_GPU_PROFILING)
@@ -601,8 +617,11 @@ namespace Lumina::RHI
         EQueueType      Queue;
 
 #if defined(TRACY_ENABLE)
-        alignas(tracy::VkCtxScope) uint8 GPUZoneStack[kMaxGPUZoneDepth * sizeof(tracy::VkCtxScope)];
-        uint32 GPUZoneDepth = 0;
+        // Recorded per list and replayed under the context mutex at Submit/Present so concurrent lists never interleave.
+        TVector<FTracyGpuMarker> TracyGpuMarkers;
+        bool                     bTracyZoneActive[kMaxGPUZoneDepth] = {};
+        uint64_t                 TracyConnectionId = 0;
+        uint32                   GPUZoneDepth = 0;
 #endif
 
         uint32 BreadcrumbStack[FGpuBreadcrumbs::MaxDepth] = {};
@@ -630,6 +649,68 @@ namespace Lumina::RHI
         uint32 NumDispatches = 0;
 #endif
     };
+
+#if defined(TRACY_ENABLE)
+    static void ClearTracyGpuMarkers(FCommandList& CommandList)
+    {
+        for (const FTracyGpuMarker& Marker : CommandList.TracyGpuMarkers)
+        {
+            if (Marker.bBegin)
+            {
+                tracy::tracy_free(reinterpret_cast<void*>(Marker.SrcLoc));
+            }
+        }
+        CommandList.TracyGpuMarkers.Reset();
+        CommandList.TracyConnectionId = 0;
+    }
+
+    static void FlushTracyGpuMarkers(FCommandList& CommandList)
+    {
+        if (CommandList.TracyGpuMarkers.IsEmpty())
+        {
+            return;
+        }
+
+        tracy::VkCtx* ZoneContext = GTracyGPUContexts[(uint32)CommandList.Queue];
+        bool bEmit = TracyIsConnected;
+#ifdef TRACY_ON_DEMAND
+        bEmit = bEmit && tracy::GetProfiler().ConnectionId() == CommandList.TracyConnectionId;
+#endif
+        if (bEmit)
+        {
+            FScopeLock Lock(GTracyGPUContextMutexes[GetTracyGPUContextMutexIndex(CommandList.Queue)]);
+            const uint8_t ContextId = uint8_t(ZoneContext->GetId());
+            for (const FTracyGpuMarker& Marker : CommandList.TracyGpuMarkers)
+            {
+                auto* Item = tracy::Profiler::QueueSerial();
+                if (Marker.bBegin)
+                {
+                    tracy::MemWrite(&Item->hdr.type, tracy::QueueType::GpuZoneBeginAllocSrcLocSerial);
+                    tracy::MemWrite(&Item->gpuZoneBegin.cpuTime, Marker.CpuTime);
+                    tracy::MemWrite(&Item->gpuZoneBegin.srcloc, Marker.SrcLoc);
+                    tracy::MemWrite(&Item->gpuZoneBegin.thread, Marker.Thread);
+                    tracy::MemWrite(&Item->gpuZoneBegin.queryId, Marker.QueryId);
+                    tracy::MemWrite(&Item->gpuZoneBegin.context, ContextId);
+                }
+                else
+                {
+                    tracy::MemWrite(&Item->hdr.type, tracy::QueueType::GpuZoneEndSerial);
+                    tracy::MemWrite(&Item->gpuZoneEnd.cpuTime, Marker.CpuTime);
+                    tracy::MemWrite(&Item->gpuZoneEnd.thread, Marker.Thread);
+                    tracy::MemWrite(&Item->gpuZoneEnd.queryId, Marker.QueryId);
+                    tracy::MemWrite(&Item->gpuZoneEnd.context, ContextId);
+                }
+                tracy::Profiler::QueueSerialFinish();
+            }
+            CommandList.TracyGpuMarkers.Reset();
+            CommandList.TracyConnectionId = 0;
+        }
+        else
+        {
+            ClearTracyGpuMarkers(CommandList);
+        }
+    }
+#endif
 
     static FORCEINLINE void CountDraw(FCommandList& List)
     {
@@ -6922,10 +7003,21 @@ namespace Lumina::RHI
             VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
 
 #if defined(TRACY_ENABLE)
+        FlushTracyGpuMarkers(CL);
         // Drain available GPU timestamps and reset their queries on this frame's final buffer.
         if (GTracyGPUContext)
         {
+            FScopeLock Lock(GTracyGPUContextMutexes[0]);
             TracyVkCollect(GTracyGPUContext, CL.CommandBuffer);
+        }
+        // Reset Compute's query pool after disconnect so a later session never receives stale GpuTime packets.
+        if (!TracyIsConnected
+            && GTracyOwnedContexts[(uint32)EQueueType::Compute] != nullptr
+            && GTracyComputeNeedsDrain.exchange(false, std::memory_order_acq_rel))
+        {
+            FCmdListH OpenCommandList(EQueueType Type);
+            const FCmdListH DrainList = OpenCommandList(EQueueType::Compute);
+            Internal::Submit(EQueueType::Compute, TSpan<const FCmdListH>(&DrainList, 1), {}, {});
         }
 #endif
 
@@ -7140,6 +7232,9 @@ namespace Lumina::RHI
         FCommandList& List = GDevice->CommandLists[CommandList];
 
         // A reset without a submit discards the recording, so it can never name anything.
+#if defined(TRACY_ENABLE)
+        ClearTracyGpuMarkers(List);
+#endif
         if (List.bOpen)
         {
             List.bOpen = false;
@@ -7250,11 +7345,13 @@ namespace Lumina::RHI
 
             // A user queue never collects, since the engine queue of its type owns that context.
             #if defined(TRACY_ENABLE)
+            FlushTracyGpuMarkers(CommandList);
             if (Queue != EQueueType::Graphics
                 && !bUserQueue
                 && i + 1 == CommandLists.Num()
                 && GTracyOwnedContexts[(uint32)Queue] != nullptr)
             {
+                FScopeLock Lock(GTracyGPUContextMutexes[GetTracyGPUContextMutexIndex(Queue)]);
                 TracyVkCollect(GTracyOwnedContexts[(uint32)Queue], CommandList.CommandBuffer);
             }
             #endif
@@ -8738,11 +8835,35 @@ namespace Lumina::RHI
 
 #if defined(TRACY_ENABLE)
         tracy::VkCtx* ZoneContext = GTracyGPUContexts[(uint32)List.Queue];
-        if (ZoneContext != nullptr && List.GPUZoneDepth < kMaxGPUZoneDepth)
+        if (List.GPUZoneDepth < kMaxGPUZoneDepth)
         {
-            void* Slot = &List.GPUZoneStack[List.GPUZoneDepth * sizeof(tracy::VkCtxScope)];
-            Memory::ConstructAt(static_cast<tracy::VkCtxScope*>(Slot), ZoneContext, 0u, __FILE__, sizeof(__FILE__) - 1,
-                "GPUMarker", 9, Name, strlen(Name), List.CommandBuffer, true);
+            const bool bRecord = ZoneContext != nullptr && TracyIsConnected;
+            List.bTracyZoneActive[List.GPUZoneDepth] = bRecord;
+            if (bRecord)
+            {
+#ifdef TRACY_ON_DEMAND
+                if (List.TracyGpuMarkers.IsEmpty())
+                {
+                    List.TracyConnectionId = tracy::GetProfiler().ConnectionId();
+                }
+#endif
+                if (List.Queue == EQueueType::Compute && GTracyOwnedContexts[(uint32)EQueueType::Compute] != nullptr)
+                {
+                    GTracyComputeNeedsDrain.store(true, std::memory_order_relaxed);
+                }
+                const uint32 QueryId = ZoneContext->NextQueryId();
+                Vk().CmdWriteTimestamp2(
+                    List.CommandBuffer, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, ZoneContext->GetQueryPool(), QueryId);
+                const uint64_t SrcLoc = tracy::Profiler::AllocSourceLocation(
+                    0u, __FILE__, sizeof(__FILE__) - 1, "GPUMarker", 9, Name, strlen(Name));
+                List.TracyGpuMarkers.Emplace(FTracyGpuMarker{
+                    .SrcLoc  = SrcLoc,
+                    .CpuTime = tracy::Profiler::GetTime(),
+                    .Thread  = tracy::GetThreadHandle(),
+                    .QueryId = uint16_t(QueryId),
+                    .bBegin  = true,
+                });
+            }
         }
         ++List.GPUZoneDepth;
 #endif
@@ -8776,10 +8897,23 @@ namespace Lumina::RHI
         if (List.GPUZoneDepth > 0)
         {
             --List.GPUZoneDepth;
-            if (GTracyGPUContexts[(uint32)List.Queue] != nullptr && List.GPUZoneDepth < kMaxGPUZoneDepth)
+            if (List.GPUZoneDepth < kMaxGPUZoneDepth && List.bTracyZoneActive[List.GPUZoneDepth])
             {
-                void* Slot = &List.GPUZoneStack[List.GPUZoneDepth * sizeof(tracy::VkCtxScope)];
-                static_cast<tracy::VkCtxScope*>(Slot)->~VkCtxScope();
+                List.bTracyZoneActive[List.GPUZoneDepth] = false;
+                tracy::VkCtx* ZoneContext = GTracyGPUContexts[(uint32)List.Queue];
+                if (List.Queue == EQueueType::Compute && GTracyOwnedContexts[(uint32)EQueueType::Compute] != nullptr)
+                {
+                    GTracyComputeNeedsDrain.store(true, std::memory_order_relaxed);
+                }
+                const uint32 QueryId = ZoneContext->NextQueryId();
+                Vk().CmdWriteTimestamp2(
+                    List.CommandBuffer, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, ZoneContext->GetQueryPool(), QueryId);
+                List.TracyGpuMarkers.Emplace(FTracyGpuMarker{
+                    .CpuTime = tracy::Profiler::GetTime(),
+                    .Thread  = tracy::GetThreadHandle(),
+                    .QueryId = uint16_t(QueryId),
+                    .bBegin  = false,
+                });
             }
         }
         #endif
