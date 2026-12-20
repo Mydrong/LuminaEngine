@@ -11,6 +11,14 @@
 namespace Lumina
 {
 
+    // Whether the tiles overlapping a world location are settled, waiting on a bake or stream op, or outside LoadRadius.
+    enum class ENavTileReadiness : uint8
+    {
+        Ready,
+        Pending,
+        NotLoaded,
+    };
+
     // The footprint of a nav source that moved, appeared, vanished or changed shape.
     struct FNavSourceBounds
     {
@@ -226,6 +234,18 @@ namespace Lumina
         /** True once a baked navmesh has finished hydrating and can answer queries. */
         FUNCTION()
         bool IsNavMeshReady() const { return Runtime.Mesh != nullptr && Runtime.Mesh->IsReady(); }
+
+        // True while this volume has a bake, hydration or dirty baked data waiting to become ready.
+        bool IsPending() const
+        {
+            return Runtime.ActiveBake != nullptr
+                || Runtime.PendingInit != nullptr
+                || bBakeRequested
+                || (Runtime.bRuntimeDirty && HasBakedData());
+        }
+
+        // Whether the tiles overlapping WorldPos +/- Extents are settled, pending rebake/stream, or unloaded outside LoadRadius.
+        ENavTileReadiness GetTileReadiness(const FVector3& WorldPos, const FVector3& Extents, bool bCheckNotLoaded = true) const;
 
         /** True if baked tile data is present (independent of runtime hydration). */
         FUNCTION()

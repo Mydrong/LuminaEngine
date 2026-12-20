@@ -2692,6 +2692,119 @@ namespace Lumina
         }
     }
 
+    namespace
+    {
+        bool HasPendingTileRebake(const FNavMeshRuntime& Runtime, const FVector3& Origin, float TileWorldSize,
+                                  int32 TX0, int32 TY0, int32 TX1, int32 TY1)
+        {
+            if (!Runtime.DirtyTiles.IsEmpty() || !Runtime.SettlingTiles.IsEmpty())
+            {
+                for (int32 TY = TY0; TY <= TY1; ++TY)
+                {
+                    for (int32 TX = TX0; TX <= TX1; ++TX)
+                    {
+                        const uint64 Key = NavTile::PackKey(TX, TY);
+                        if (Runtime.DirtyTiles.Contains(Key) || Runtime.SettlingTiles.Contains(Key))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            for (const TSharedPtr<FNavTileRebake>& Job : Runtime.PendingRebakes)
+            {
+                if (Job->TileX >= TX0 && Job->TileX <= TX1 && Job->TileY >= TY0 && Job->TileY <= TY1)
+                {
+                    return true;
+                }
+            }
+
+            if (!Runtime.PendingSourceChanges.IsEmpty())
+            {
+                const FVector3 TilesMin(Origin.x + (float)TX0 * TileWorldSize, 0.0f, Origin.z + (float)TY0 * TileWorldSize);
+                const FVector3 TilesMax(Origin.x + (float)(TX1 + 1) * TileWorldSize, 0.0f, Origin.z + (float)(TY1 + 1) * TileWorldSize);
+                for (const FNavSourceBounds& Change : Runtime.PendingSourceChanges)
+                {
+                    if (Change.Max.x >= TilesMin.x && Change.Min.x <= TilesMax.x
+                        && Change.Max.z >= TilesMin.z && Change.Min.z <= TilesMax.z)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        ENavTileReadiness GetStreamTileReadiness(const SNavMeshComponent& Volume, int32 TX0, int32 TY0, int32 TX1, int32 TY1, bool bCheckNotLoaded)
+        {
+            if (!Volume.Runtime.bStreamedInit)
+            {
+                return ENavTileReadiness::Ready;
+            }
+
+            bool bNotLoaded = false;
+            for (int32 TY = TY0; TY <= TY1; ++TY)
+            {
+                for (int32 TX = TX0; TX <= TX1; ++TX)
+                {
+                    if (Volume.Runtime.Streamer.IsResident(TX, TY))
+                    {
+                        continue;
+                    }
+                    if (Volume.Runtime.Streamer.IsPendingLoad(TX, TY))
+                    {
+                        return ENavTileReadiness::Pending;
+                    }
+                    if (bCheckNotLoaded && !bNotLoaded)
+                    {
+                        for (const SNavTileData& Tile : Volume.Tiles)
+                        {
+                            if (Tile.X == TX && Tile.Y == TY && !Tile.Blob.IsEmpty())
+                            {
+                                bNotLoaded = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            return bNotLoaded ? ENavTileReadiness::NotLoaded : ENavTileReadiness::Ready;
+        }
+    }
+
+    ENavTileReadiness SNavMeshComponent::GetTileReadiness(const FVector3& WorldPos, const FVector3& QueryExtents, bool bCheckNotLoaded) const
+    {
+        if (TilesX <= 0 || TilesY <= 0)
+        {
+            return ENavTileReadiness::Ready;
+        }
+
+        const FVector3 QueryMin = WorldPos - QueryExtents;
+        const FVector3 QueryMax = WorldPos + QueryExtents;
+        const int32 RawTX0 = (int32)Math::Floor((QueryMin.x - Origin.x) / TileWorldSize);
+        const int32 RawTY0 = (int32)Math::Floor((QueryMin.z - Origin.z) / TileWorldSize);
+        const int32 RawTX1 = (int32)Math::Floor((QueryMax.x - Origin.x) / TileWorldSize);
+        const int32 RawTY1 = (int32)Math::Floor((QueryMax.z - Origin.z) / TileWorldSize);
+
+        if (RawTX1 < 0 || RawTY1 < 0 || RawTX0 >= TilesX || RawTY0 >= TilesY)
+        {
+            return ENavTileReadiness::Ready;
+        }
+
+        const int32 TX0 = Math::Clamp(RawTX0, 0, TilesX - 1);
+        const int32 TY0 = Math::Clamp(RawTY0, 0, TilesY - 1);
+        const int32 TX1 = Math::Clamp(RawTX1, 0, TilesX - 1);
+        const int32 TY1 = Math::Clamp(RawTY1, 0, TilesY - 1);
+
+        if (HasPendingTileRebake(Runtime, Origin, TileWorldSize, TX0, TY0, TX1, TY1))
+        {
+            return ENavTileReadiness::Pending;
+        }
+        return GetStreamTileReadiness(*this, TX0, TY0, TX1, TY1, bCheckNotLoaded);
+    }
+
     namespace Nav
     {
         FNavMesh* GetReadyNavMesh(const FNavMeshQuery& NavMeshes, FName Agent)
