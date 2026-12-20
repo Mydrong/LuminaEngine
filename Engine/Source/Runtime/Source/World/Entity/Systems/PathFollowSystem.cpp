@@ -277,9 +277,10 @@ namespace Lumina
                 }
                 else
                 {
-                    // Keep prior corners on failure; reset timer to avoid hammering FindPath every tick.
+                    // Keep prior corners on failure; latch PathSourceTarget so bMovedTarget does not re-query every tick.
                     Comp.Status = EPathFollowStatus::Failed;
                     ++Comp.ConsecutiveFailures;
+                    Comp.PathSourceTarget = Goal;
                     Comp.TimeSinceLastPath = 0.0f;
                     Comp.bPathDirty = false;
                     // Banked even though the query failed, or a mesh that keeps changing retries every tick.
