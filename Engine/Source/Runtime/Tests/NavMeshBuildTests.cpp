@@ -1099,7 +1099,8 @@ TEST(NavMeshBuild, PathResultDefaultsToNotQueriedAndEveryReasonIsDistinct)
         ENavPathResult::QueryUnavailable, ENavPathResult::StartOffNavMesh,
         ENavPathResult::EndOffNavMesh,  ENavPathResult::NoRoute,
         ENavPathResult::CornersUnavailable, ENavPathResult::Partial,
-        ENavPathResult::Truncated,
+        ENavPathResult::Truncated,      ENavPathResult::NavPending,
+        ENavPathResult::TileNotLoaded,
     };
 
     std::vector<std::string> Seen;

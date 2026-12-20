@@ -150,18 +150,32 @@ namespace Lumina
     }
 
     // Resolved once per tick from a handful of volumes, since followers query it from a parallel loop.
-    FNavMesh* CPathFollowSystem::MeshForAgent(const TVector<FAgentMesh>& Meshes, FName Agent)
+    const SNavMeshComponent* CPathFollowSystem::VolumeForAgent(const TVector<FAgentVolume>& Volumes, FName Agent)
     {
-        FNavMesh* Fallback = nullptr;
-        for (const FAgentMesh& Entry : Meshes)
+        const SNavMeshComponent* ExactFallback = nullptr;
+        const SNavMeshComponent* AnyReady = nullptr;
+        const SNavMeshComponent* AnyFirst = nullptr;
+        for (const FAgentVolume& Entry : Volumes)
         {
             if (Entry.Agent == Agent)
             {
-                return Entry.Mesh;
+                if (Entry.Volume->IsNavMeshReady())
+                {
+                    return Entry.Volume;
+                }
+                ExactFallback = ExactFallback != nullptr ? ExactFallback : Entry.Volume;
             }
-            Fallback = Fallback != nullptr ? Fallback : Entry.Mesh;
+            if (Entry.Volume->IsNavMeshReady() && AnyReady == nullptr)
+            {
+                AnyReady = Entry.Volume;
+            }
+            AnyFirst = AnyFirst != nullptr ? AnyFirst : Entry.Volume;
         }
-        return Agent.IsNone() ? Fallback : nullptr;
+        if (ExactFallback != nullptr)
+        {
+            return ExactFallback;
+        }
+        return Agent.IsNone() ? (AnyReady != nullptr ? AnyReady : AnyFirst) : nullptr;
     }
 
     void CPathFollowSystem::OnUpdate(const SSystemContext& Context)
@@ -173,21 +187,20 @@ namespace Lumina
 
         const float DeltaTime = Context.GetDeltaTime();
 
-        AgentMeshes.Reset();
+        AgentVolumes.Reset();
         NavMeshes.ForEach([&](const SNavMeshComponent& Volume)
         {
-            if (Volume.Runtime.Mesh && Volume.Runtime.Mesh->IsReady())
-            {
-                AgentMeshes.Emplace(Volume.Agent, Volume.Runtime.Mesh.get());
-            }
+            AgentVolumes.Emplace(Volume.Agent, &Volume);
         });
 
         const FSignificanceState* Scores = &SignificanceState.Get();
+        const FVector3 DefaultQueryExtents = FNavQueryFilter().QueryExtents;
 
         // Everything up to the repath decision. False when the follower is already settled for this tick.
         const auto Prepare = [&](ECS::FEntity Entity, SPathFollowComponent& Comp, const SGlobalTransformComponent& Xform, SVehicleComponent* Vehicle, SRVOAgentComponent* Avoidance, FVector3& OutGoal, FVector3& OutAgentPos, bool& bOutNeedRepath) -> bool
         {
-            FNavMesh* const NavMesh = MeshForAgent(AgentMeshes, Comp.NavAgent);
+            const SNavMeshComponent* const Volume = VolumeForAgent(AgentVolumes, Comp.NavAgent);
+            FNavMesh* const NavMesh = Volume && Volume->IsNavMeshReady() ? Volume->Runtime.Mesh.get() : nullptr;
 
             Comp.TimeSinceLastPath += DeltaTime;
 
@@ -215,6 +228,19 @@ namespace Lumina
             }
 
             const FVector3 AgentPos = Xform.GetLocation();
+
+            // A follower held on a baking or streaming tile wakes the tick both endpoints settle, without hammering FindPath in between.
+            if (Comp.Status == EPathFollowStatus::Searching && Comp.LastPathResult == ENavPathResult::NavPending)
+            {
+                const bool bStillPending = NavMesh == nullptr
+                    ? (Volume != nullptr && Volume->IsPending())
+                    : (Volume->GetTileReadiness(AgentPos, DefaultQueryExtents, false) == ENavTileReadiness::Pending
+                        || Volume->GetTileReadiness(Goal, DefaultQueryExtents, false) == ENavTileReadiness::Pending);
+                OutGoal = Goal;
+                OutAgentPos = AgentPos;
+                bOutNeedRepath = !bStillPending;
+                return true;
+            }
 
             const bool bMovedTarget = Math::Length(Goal - Comp.PathSourceTarget) > Comp.RepathDistance;
             const float RepathInterval = Significance::ScaleInterval(Scores, Entity, Comp.RepathInterval);
@@ -250,7 +276,8 @@ namespace Lumina
         const auto Follow = [&](SPathFollowComponent& Comp, const SGlobalTransformComponent& Xform, SVehicleComponent* Vehicle, SRVOAgentComponent* Avoidance,
             SCharacterControllerComponent* Controller, const SCharacterMovementComponent* Movement, const FVector3& Goal, const FVector3& AgentPos, bool bNeedRepath)
         {
-            FNavMesh* const NavMesh = MeshForAgent(AgentMeshes, Comp.NavAgent);
+            const SNavMeshComponent* const Volume = VolumeForAgent(AgentVolumes, Comp.NavAgent);
+            FNavMesh* const NavMesh = Volume && Volume->IsNavMeshReady() ? Volume->Runtime.Mesh.get() : nullptr;
 
             if (bNeedRepath)
             {
@@ -277,13 +304,40 @@ namespace Lumina
                 }
                 else
                 {
-                    // Keep prior corners on failure; latch PathSourceTarget so bMovedTarget does not re-query every tick.
-                    Comp.Status = EPathFollowStatus::Failed;
-                    ++Comp.ConsecutiveFailures;
+                    bool bPending = NavMesh == nullptr && Volume != nullptr && Volume->IsPending();
+                    bool bNotLoaded = false;
+                    if (NavMesh != nullptr)
+                    {
+                        const ENavTileReadiness StartState = Volume->GetTileReadiness(AgentPos, Filter.QueryExtents);
+                        bPending = StartState == ENavTileReadiness::Pending;
+                        bNotLoaded = StartState == ENavTileReadiness::NotLoaded;
+                        if (!bPending)
+                        {
+                            const ENavTileReadiness GoalState = Volume->GetTileReadiness(Goal, Filter.QueryExtents);
+                            bPending = GoalState == ENavTileReadiness::Pending;
+                            bNotLoaded = bNotLoaded || GoalState == ENavTileReadiness::NotLoaded;
+                        }
+                    }
+
+                    if (bPending)
+                    {
+                        Comp.Status = EPathFollowStatus::Searching;
+                        Comp.LastPathResult = ENavPathResult::NavPending;
+                    }
+                    else
+                    {
+                        Comp.Status = EPathFollowStatus::Failed;
+                        if (bNotLoaded)
+                        {
+                            Comp.LastPathResult = ENavPathResult::TileNotLoaded;
+                        }
+                        ++Comp.ConsecutiveFailures;
+                    }
+
+                    // Latched even on failure so bMovedTarget does not re-query a stationary goal every tick.
                     Comp.PathSourceTarget = Goal;
                     Comp.TimeSinceLastPath = 0.0f;
                     Comp.bPathDirty = false;
-                    // Banked even though the query failed, or a mesh that keeps changing retries every tick.
                     if (NavMesh)
                     {
                         Comp.PathEpoch = NavMesh->GetTopologyEpoch();

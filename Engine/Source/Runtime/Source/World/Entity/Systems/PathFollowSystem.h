@@ -34,13 +34,13 @@ namespace Lumina
 
     private:
 
-        struct FAgentMesh
+        struct FAgentVolume
         {
-            FName       Agent;
-            FNavMesh*   Mesh = nullptr;
+            FName                    Agent;
+            const SNavMeshComponent* Volume = nullptr;
         };
 
-        static FNavMesh* MeshForAgent(const TVector<FAgentMesh>& Meshes, FName Agent);
+        static const SNavMeshComponent* VolumeForAgent(const TVector<FAgentVolume>& Volumes, FName Agent);
 
         struct FRepathRequest
         {
@@ -69,7 +69,7 @@ namespace Lumina
 
         TRes<FSignificanceState> SignificanceState;
 
-        TVector<FAgentMesh>     AgentMeshes;
+        TVector<FAgentVolume>   AgentVolumes;
         TVector<FRepathBucket>  RepathBuckets;
         TVector<FRepathRequest> RepathQueue;
 

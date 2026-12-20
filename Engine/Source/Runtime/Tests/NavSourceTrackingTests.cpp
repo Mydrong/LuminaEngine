@@ -772,3 +772,139 @@ TEST(NavSourceTracking, AnUncookedDynamicMeshColliderIsLeftOut)
     EXPECT_TRUE(World.IsGroundWalkable(-5.0f, 12.0f));
     World.Stop();
 }
+
+// A follower waits in Searching while a volume is baking or hydrating, and fails with NoNavMesh only when none exists.
+TEST(NavSourceTracking, PathFollowWaitsWhileVolumeBakesAndFailsWithoutVolume)
+{
+    NavTest::FNavWorld World;
+    World.Create(40.0f);
+    ECS::FRegistry& Registry = World.Registry();
+
+    const ECS::FEntity Agent = Registry.Create();
+    Registry.Emplace<SGlobalTransformComponent>(Agent);
+    SPathFollowComponent& Follow = Registry.Emplace<SPathFollowComponent>(Agent);
+    Follow.SetTargetLocation(FVector3(6.0f, 0.0f, 6.0f));
+
+    World.Start(true);
+
+    // Volume is baking or hydrating: follower holds Searching (NavPending) instead of failing.
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Searching);
+    EXPECT_EQ(Follow.GetLastPathResult(), ENavPathResult::NavPending);
+    EXPECT_EQ(Follow.GetConsecutivePathFailures(), 0);
+
+    // Once the volume finishes baking and hydrating, the next tick wakes and finds a path.
+    ASSERT_TRUE(World.WaitReady());
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Following);
+    EXPECT_EQ(Follow.GetLastPathResult(), ENavPathResult::Success);
+
+    // Removing the navmesh volume causes an immediate NoNavMesh failure on the next repath.
+    Registry.Destroy(World.Volume);
+    Follow.SetTargetLocation(FVector3(8.0f, 0.0f, 8.0f));
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Failed);
+    EXPECT_EQ(Follow.GetLastPathResult(), ENavPathResult::NoNavMesh);
+
+    World.Stop();
+}
+
+// A failed query on a dirty tile holds Searching until the tile settles, then wakes once and latches PathSourceTarget.
+TEST(NavSourceTracking, PathFollowHoldsSearchingOnPendingTileThenSettles)
+{
+    NavTest::FNavWorld World;
+    World.Create(40.0f);
+    ECS::FRegistry& Registry = World.Registry();
+    World.Start(true);
+
+    SNavMeshComponent& Nav = World.Nav();
+    Nav.bBakeRequested = false;
+    Nav.bDynamicRebuild = false;
+    Nav.Origin = FVector3(-20.0f, 0.0f, -20.0f);
+    Nav.TileWorldSize = 20.0f;
+    Nav.TilesX = 2;
+    Nav.TilesY = 2;
+    Nav.Runtime.Mesh = MakeUnique<FNavMesh>();
+    ASSERT_TRUE(Nav.Runtime.Mesh->Initialize(Nav.Origin, Nav.TileWorldSize, 4, 256));
+    Nav.Runtime.bRuntimeDirty = false;
+    Nav.Runtime.State = ENavBakeState::Ready;
+    Nav.Runtime.DirtyTiles.Add(NavTile::PackKey(1, 1));
+
+    const ECS::FEntity Agent = Registry.Create();
+    Registry.Emplace<SGlobalTransformComponent>(Agent);
+    SPathFollowComponent& Follow = Registry.Emplace<SPathFollowComponent>(Agent);
+    Follow.RepathInterval = 1000.0f;
+    Follow.SetTargetLocation(FVector3(5.0f, 0.0f, 5.0f));
+
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Searching);
+    EXPECT_EQ(Follow.GetLastPathResult(), ENavPathResult::NavPending);
+    EXPECT_EQ(Follow.GetConsecutivePathFailures(), 0);
+
+    // Settling the tile wakes the follower on the very next tick and latches failure cleanly.
+    Nav.Runtime.DirtyTiles.Reset();
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Failed);
+    EXPECT_EQ(Follow.GetConsecutivePathFailures(), 1);
+
+    // Stationary failed target must not re-query every tick because PathSourceTarget is latched.
+    World.TickFollow();
+    EXPECT_EQ(Follow.GetConsecutivePathFailures(), 1);
+
+    World.Stop();
+}
+
+// A streamed volume distinguishes a tile queued to load (NavPending) from one outside LoadRadius (TileNotLoaded).
+TEST(NavSourceTracking, PathFollowDistinguishesWantedStreamTileFromUnloadedTile)
+{
+    NavTest::FNavWorld World;
+    World.Create(40.0f);
+    ECS::FRegistry& Registry = World.Registry();
+    World.Start(true);
+
+    SNavMeshComponent& Nav = World.Nav();
+    Nav.bBakeRequested = false;
+    Nav.bDynamicRebuild = false;
+    Nav.Origin = FVector3(-20.0f, 0.0f, -20.0f);
+    Nav.TileWorldSize = 20.0f;
+    Nav.TilesX = 2;
+    Nav.TilesY = 2;
+    Nav.Runtime.Mesh = MakeUnique<FNavMesh>();
+    ASSERT_TRUE(Nav.Runtime.Mesh->Initialize(Nav.Origin, Nav.TileWorldSize, 4, 256));
+    Nav.Runtime.bRuntimeDirty = false;
+    Nav.Runtime.State = ENavBakeState::Ready;
+    Nav.Runtime.bStreamedInit = true;
+    Nav.Runtime.Streamer.Reset(Nav.Origin, Nav.TileWorldSize);
+
+    SNavTileData WalkableTile;
+    WalkableTile.X = 1;
+    WalkableTile.Y = 1;
+    WalkableTile.Blob.Add(1);
+    Nav.Tiles.Add(WalkableTile);
+
+    const ECS::FEntity Agent = Registry.Create();
+    Registry.Emplace<SGlobalTransformComponent>(Agent);
+    SPathFollowComponent& Follow = Registry.Emplace<SPathFollowComponent>(Agent);
+    Follow.RepathInterval = 1000.0f;
+    Follow.SetTargetLocation(FVector3(5.0f, 0.0f, 5.0f));
+
+    // Not wanted by streamer: fails explicitly with TileNotLoaded.
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Failed);
+    EXPECT_EQ(Follow.GetLastPathResult(), ENavPathResult::TileNotLoaded);
+
+    // Mark the tile wanted without paging it in (MaxOpsPerTick = 0): holds Searching (NavPending).
+    FNavTileStreamer::FSettings StreamSettings;
+    StreamSettings.LoadRadius = 50.0f;
+    StreamSettings.MaxOpsPerTick = 0;
+    TVector<FVector3> Focus;
+    Focus.Add(FVector3(5.0f, 0.0f, 5.0f));
+    Nav.Runtime.Streamer.Update(*Nav.Runtime.Mesh, Nav.Tiles, Focus, StreamSettings);
+
+    Follow.SetTargetLocation(FVector3(5.0f, 0.0f, 5.0f));
+    World.TickFollow();
+    EXPECT_EQ(Follow.Status, EPathFollowStatus::Searching);
+    EXPECT_EQ(Follow.GetLastPathResult(), ENavPathResult::NavPending);
+
+    World.Stop();
+}

@@ -209,6 +209,8 @@ namespace Lumina
         CornersUnavailable,
         Partial,
         Truncated,
+        NavPending,
+        TileNotLoaded,
     };
 
     // Reason text for a path result, phrased to read as the tail of a log line.
@@ -227,6 +229,8 @@ namespace Lumina
             case ENavPathResult::CornersUnavailable:    return "a corridor was found but its corners could not be extracted";
             case ENavPathResult::Partial:               return "only found a partial path, so the target is unreachable";
             case ENavPathResult::Truncated:             return "the path was cut short by a buffer or search limit";
+            case ENavPathResult::NavPending:            return "the navmesh or tile at the path endpoint is still baking or streaming";
+            case ENavPathResult::TileNotLoaded:         return "the baked tile at the path endpoint is outside the active stream radius";
         }
         return "unrecognized path result";
     }
