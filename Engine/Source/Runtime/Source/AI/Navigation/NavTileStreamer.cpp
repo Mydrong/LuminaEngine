@@ -28,6 +28,8 @@ namespace Lumina
         TileWorldSize = InTileWorldSize;
         Resident.Reset();
         Rejected.Reset();
+        Wanted.Reset();
+        WantedKeys.Reset();
         StarvedLogCooldown = 0;
         bSettled = false;
     }
@@ -36,6 +38,8 @@ namespace Lumina
     {
         Resident.Reset();
         Rejected.Reset();
+        Wanted.Reset();
+        WantedKeys.Reset();
         TileWorldSize = 0.0f;
         StarvedLogCooldown = 0;
         bSettled = false;

@@ -59,6 +59,11 @@ namespace Lumina
 
         int32 GetResidentCount() const { return Resident.Num(); }
         bool IsResident(int32 TX, int32 TY) const { return Resident.Contains(NavTile::PackKey(TX, TY)); }
+        bool IsPendingLoad(int32 TX, int32 TY) const
+        {
+            const uint64 Key = NavTile::PackKey(TX, TY);
+            return WantedKeys.Contains(Key) && !Resident.Contains(Key) && !Rejected.Contains(Key);
+        }
 
         // True when the next Update with this focus and settings would be a no-op fast path.
         bool CanSkipPass(const TVector<FVector3>& FocusPoints, const FSettings& Settings) const;
