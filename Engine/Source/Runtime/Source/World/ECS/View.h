@@ -126,6 +126,17 @@ namespace Lumina::ECS
             }
         };
 
+        struct FEmptyIteratorFilterState {};
+
+        struct FIteratorFilterState
+        {
+            FFilterProbes Probes{};
+            const std::atomic<uint32>* Generation = nullptr;
+            uint32 SeenGeneration = 0;
+        };
+
+        using TIteratorFilterState = std::conditional_t<(FilterCount > 0), FIteratorFilterState, FEmptyIteratorFilterState>;
+
     public:
 
         TView() = default;
@@ -189,27 +200,32 @@ namespace Lumina::ECS
 
             FIterator() = default;
 
-            FIterator(const TView* InView, int32 InEndSlot)
+            FORCEINLINE FIterator(const TView* InView, int32 InEndSlot)
                 : View(InView)
                 , EndSlot(InEndSlot)
             {
-                if (InView != nullptr && InEndSlot > 0)
+                if constexpr (FilterCount > 0)
                 {
-                    Probes = InView->MakeFilterProbes();
+                    if (InView != nullptr && InEndSlot > 0 && InView->HasBoundFilters())
+                    {
+                        FilterState.Generation = FComponentTypeRegistry::Get().GetLayoutGeneration();
+                        FilterState.SeenGeneration = FilterState.Generation->load(std::memory_order_relaxed);
+                        FilterState.Probes = InView->MakeFilterProbes();
+                    }
                 }
                 Advance();
             }
 
-            NODISCARD FEntity operator * () const { return View->GetDriver()->GetDenseData()[EndSlot - 1]; }
+            NODISCARD FORCEINLINE FEntity operator * () const { return View->GetDriver()->GetDenseData()[EndSlot - 1]; }
 
-            FIterator& operator ++ () { --EndSlot; Advance(); return *this; }
+            FORCEINLINE FIterator& operator ++ () { --EndSlot; Advance(); return *this; }
 
-            NODISCARD bool operator == (const FIterator& Other) const { return EndSlot == Other.EndSlot; }
-            NODISCARD bool operator != (const FIterator& Other) const { return EndSlot != Other.EndSlot; }
+            NODISCARD FORCEINLINE bool operator == (const FIterator& Other) const { return EndSlot == Other.EndSlot; }
+            NODISCARD FORCEINLINE bool operator != (const FIterator& Other) const { return EndSlot != Other.EndSlot; }
 
         private:
 
-            void Advance()
+            FORCEINLINE void Advance()
             {
                 if (View == nullptr || View->GetDriver() == nullptr)
                 {
@@ -217,9 +233,27 @@ namespace Lumina::ECS
                 }
 
                 const FEntity* Dense = View->GetDriver()->GetDenseData();
-                while (EndSlot > 0 && (Dense[EndSlot - 1].IsTombstone() || !View->MatchesRestWith(Dense[EndSlot - 1], Probes)))
+                if constexpr (FilterCount > 0)
                 {
-                    --EndSlot;
+                    // Refresh probes only when a pool's layout moved, keeping the hot path to one relaxed load.
+                    if (EndSlot > 0 && FilterState.Generation != nullptr
+                        && FilterState.Generation->load(std::memory_order_relaxed) != FilterState.SeenGeneration) [[unlikely]]
+                    {
+                        FilterState.SeenGeneration = FilterState.Generation->load(std::memory_order_relaxed);
+                        FilterState.Probes = View->MakeFilterProbes();
+                    }
+
+                    while (EndSlot > 0 && (Dense[EndSlot - 1].IsTombstone() || !View->MatchesRestWith(Dense[EndSlot - 1], FilterState.Probes)))
+                    {
+                        --EndSlot;
+                    }
+                }
+                else
+                {
+                    while (EndSlot > 0 && (Dense[EndSlot - 1].IsTombstone() || !View->MatchesNonDriverIncludes(Dense[EndSlot - 1])))
+                    {
+                        --EndSlot;
+                    }
                 }
             }
 
@@ -227,11 +261,11 @@ namespace Lumina::ECS
 
             // One past the current slot, so the finished walk sits at zero without wrapping.
             int32 EndSlot = 0;
-            FFilterProbes Probes{};
+            TIteratorFilterState FilterState{};
         };
 
-        NODISCARD FIterator begin() const { return FIterator(this, NumDenseSlots()); }
-        NODISCARD FIterator end() const { return FIterator(this, 0); }
+        NODISCARD FORCEINLINE FIterator begin() const { return FIterator(this, NumDenseSlots()); }
+        NODISCARD FORCEINLINE FIterator end() const { return FIterator(this, 0); }
 
         // Tuple iteration, so a range-for can bind the entity and its components and still use break.
         class FEachIterator
@@ -240,18 +274,23 @@ namespace Lumina::ECS
 
             FEachIterator() = default;
 
-            FEachIterator(const TView* InView, int32 InEndSlot)
+            FORCEINLINE FEachIterator(const TView* InView, int32 InEndSlot)
                 : View(InView)
                 , EndSlot(InEndSlot)
             {
-                if (InView != nullptr && InEndSlot > 0)
+                if constexpr (FilterCount > 0)
                 {
-                    Probes = InView->MakeFilterProbes();
+                    if (InView != nullptr && InEndSlot > 0 && InView->HasBoundFilters())
+                    {
+                        FilterState.Generation = FComponentTypeRegistry::Get().GetLayoutGeneration();
+                        FilterState.SeenGeneration = FilterState.Generation->load(std::memory_order_relaxed);
+                        FilterState.Probes = InView->MakeFilterProbes();
+                    }
                 }
                 Advance();
             }
 
-            NODISCARD auto operator * () const
+            NODISCARD FORCEINLINE auto operator * () const
             {
                 const int32 Index = EndSlot - 1;
                 const FEntity Entity = View->GetDriver()->GetDenseData()[Index];
@@ -260,14 +299,14 @@ namespace Lumina::ECS
                 return TupleCat(TTuple<FEntity>(Entity), View->ArgsAt(DenseSlots, TickSink, std::index_sequence_for<TInclude...>{}));
             }
 
-            FEachIterator& operator ++ () { --EndSlot; Advance(); return *this; }
+            FORCEINLINE FEachIterator& operator ++ () { --EndSlot; Advance(); return *this; }
 
-            NODISCARD bool operator == (const FEachIterator& Other) const { return EndSlot == Other.EndSlot; }
-            NODISCARD bool operator != (const FEachIterator& Other) const { return EndSlot != Other.EndSlot; }
+            NODISCARD FORCEINLINE bool operator == (const FEachIterator& Other) const { return EndSlot == Other.EndSlot; }
+            NODISCARD FORCEINLINE bool operator != (const FEachIterator& Other) const { return EndSlot != Other.EndSlot; }
 
         private:
 
-            void Advance()
+            FORCEINLINE void Advance()
             {
                 if (View == nullptr || View->GetDriver() == nullptr)
                 {
@@ -275,9 +314,27 @@ namespace Lumina::ECS
                 }
 
                 const FEntity* Dense = View->GetDriver()->GetDenseData();
-                while (EndSlot > 0 && (Dense[EndSlot - 1].IsTombstone() || !View->MatchesRestWith(Dense[EndSlot - 1], Probes)))
+                if constexpr (FilterCount > 0)
                 {
-                    --EndSlot;
+                    // Refresh probes only when a pool's layout moved, keeping the hot path to one relaxed load.
+                    if (EndSlot > 0 && FilterState.Generation != nullptr
+                        && FilterState.Generation->load(std::memory_order_relaxed) != FilterState.SeenGeneration) [[unlikely]]
+                    {
+                        FilterState.SeenGeneration = FilterState.Generation->load(std::memory_order_relaxed);
+                        FilterState.Probes = View->MakeFilterProbes();
+                    }
+
+                    while (EndSlot > 0 && (Dense[EndSlot - 1].IsTombstone() || !View->MatchesRestWith(Dense[EndSlot - 1], FilterState.Probes)))
+                    {
+                        --EndSlot;
+                    }
+                }
+                else
+                {
+                    while (EndSlot > 0 && (Dense[EndSlot - 1].IsTombstone() || !View->MatchesNonDriverIncludes(Dense[EndSlot - 1])))
+                    {
+                        --EndSlot;
+                    }
                 }
             }
 
@@ -285,7 +342,7 @@ namespace Lumina::ECS
 
             // One past the current slot, so the finished walk sits at zero without wrapping.
             int32 EndSlot = 0;
-            FFilterProbes Probes{};
+            TIteratorFilterState FilterState{};
 
             // Where handles into an untracked pool stamp, owned by the walk so parallel walks never share a line.
             mutable uint32 TickSink = 0;
@@ -295,11 +352,11 @@ namespace Lumina::ECS
         {
             const TView* View = nullptr;
 
-            NODISCARD FEachIterator begin() const { return FEachIterator(View, View->NumDenseSlots()); }
-            NODISCARD FEachIterator end() const { return FEachIterator(View, 0); }
+            NODISCARD FORCEINLINE FEachIterator begin() const { return FEachIterator(View, View->NumDenseSlots()); }
+            NODISCARD FORCEINLINE FEachIterator end() const { return FEachIterator(View, 0); }
         };
 
-        NODISCARD FEachRange Each() const { return FEachRange{ this }; }
+        NODISCARD FORCEINLINE FEachRange Each() const { return FEachRange{ this }; }
 
         // Every included data component at once, so a caller can Apply over the pack.
         NODISCARD auto GetAll(FEntity Entity) const
@@ -461,7 +518,7 @@ namespace Lumina::ECS
             uint32 SeenGeneration = Generation->load(std::memory_order_relaxed);
             auto Cursors = MakeWalkCursors(std::index_sequence_for<TInclude...>{});
             FFilterProbes Probes = MakeFilterProbes();
-            const bool bProbeFilters = FilterCount > 0 && !FiltersAreInert();
+            bool bProbeFilters = FilterCount > 0 && !FiltersAreInert();
 
             // Backward, so removing the current entity only pulls an already visited one into its slot.
             for (int32 Index = Last; Index-- > Begin;)
@@ -478,6 +535,7 @@ namespace Lumina::ECS
                     SeenGeneration = Generation->load(std::memory_order_relaxed);
                     Cursors = MakeWalkCursors(std::index_sequence_for<TInclude...>{});
                     Probes = MakeFilterProbes();
+                    bProbeFilters = FilterCount > 0 && !FiltersAreInert();
                 }
 
                 if (bProbeFilters && Probes.Rejects(Entity))
@@ -514,24 +572,47 @@ namespace Lumina::ECS
 
             if (Group != nullptr)
             {
-                const FFilterProbes Probes = MakeFilterProbes();
-                for (int32 Index = Group->Num; Index-- > 0;)
+                if constexpr (FilterCount == 0)
                 {
-                    const FEntity Entity = DenseData[Index];
-                    if constexpr (FilterCount > 0)
+                    for (int32 Index = Group->Num; Index-- > 0;)
                     {
-                        if (Probes.Rejects(Entity))
+                        Func(DenseData[Index]);
+                    }
+                }
+                else if (!HasBoundFilters())
+                {
+                    for (int32 Index = Group->Num; Index-- > 0;)
+                    {
+                        Func(DenseData[Index]);
+                    }
+                }
+                else
+                {
+                    const std::atomic<uint32>* Generation = FComponentTypeRegistry::Get().GetLayoutGeneration();
+                    uint32 SeenGeneration = Generation->load(std::memory_order_relaxed);
+                    FFilterProbes Probes = MakeFilterProbes();
+                    bool bProbeFilters = !FiltersAreInert();
+                    for (int32 Index = Group->Num; Index-- > 0;)
+                    {
+                        const FEntity Entity = DenseData[Index];
+                        if (Generation->load(std::memory_order_relaxed) != SeenGeneration) [[unlikely]]
+                        {
+                            SeenGeneration = Generation->load(std::memory_order_relaxed);
+                            Probes = MakeFilterProbes();
+                            bProbeFilters = !FiltersAreInert();
+                        }
+                        if (bProbeFilters && Probes.Rejects(Entity))
                         {
                             continue;
                         }
+                        Func(Entity);
                     }
-                    Func(Entity);
                 }
                 return;
             }
 
             // A packed single pool has nothing to filter and no holes, so the walk is just the array.
-            const bool bUnfiltered = IncludeCount == 1 && (FilterCount == 0 || FiltersAreInert());
+            const bool bUnfiltered = IncludeCount == 1 && (FilterCount == 0 || !HasBoundFilters());
             if (bUnfiltered && !Driver->HasTombstones())
             {
                 for (int32 Index = DenseSize; Index-- > 0;)
@@ -541,11 +622,33 @@ namespace Lumina::ECS
             }
             else
             {
-                const FFilterProbes Probes = MakeFilterProbes();
+                FFilterProbes Probes = MakeFilterProbes();
+                const std::atomic<uint32>* Generation = nullptr;
+                uint32 SeenGeneration = 0;
+                if constexpr (FilterCount > 0)
+                {
+                    if (HasBoundFilters())
+                    {
+                        Generation = FComponentTypeRegistry::Get().GetLayoutGeneration();
+                        SeenGeneration = Generation->load(std::memory_order_relaxed);
+                    }
+                }
                 for (int32 Index = DenseSize; Index-- > 0;)
                 {
                     const FEntity Entity = DenseData[Index];
-                    if (Entity.IsTombstone() || !MatchesRestWith(Entity, Probes))
+                    if (Entity.IsTombstone())
+                    {
+                        continue;
+                    }
+                    if constexpr (FilterCount > 0)
+                    {
+                        if (Generation != nullptr && Generation->load(std::memory_order_relaxed) != SeenGeneration) [[unlikely]]
+                        {
+                            SeenGeneration = Generation->load(std::memory_order_relaxed);
+                            Probes = MakeFilterProbes();
+                        }
+                    }
+                    if (!MatchesRestWith(Entity, Probes))
                     {
                         continue;
                     }
@@ -620,20 +723,46 @@ namespace Lumina::ECS
             const FEntity* DenseData = Driver->GetDenseData();
             const uint8* DriverPackedBlock = Driver->GetPackedBlock();
             const int32 Last = End < Group->Num ? End : Group->Num;
-            const FFilterProbes Probes = MakeFilterProbes();
-            const bool bProbeFilters = FilterCount > 0 && !FiltersAreInert();
             const auto Bases = Apply([](const auto&... Storage) { return TTuple<decltype(GroupBase(Storage))...>(GroupBase(Storage)...); }, Includes);
             uint32 TickSink = 0;
 
-            for (int32 Index = Last; Index-- > Begin;)
+            if constexpr (FilterCount == 0)
             {
-                const FEntity Entity = DenseData[Index];
-                if (bProbeFilters && Probes.Rejects(Entity))
+                for (int32 Index = Last; Index-- > Begin;)
                 {
-                    continue;
+                    InvokeGrouped(Func, DenseData[Index], Bases, Index, TickSink, std::index_sequence_for<TInclude...>{});
                 }
+            }
+            else if (!HasBoundFilters())
+            {
+                for (int32 Index = Last; Index-- > Begin;)
+                {
+                    InvokeGrouped(Func, DenseData[Index], Bases, Index, TickSink, std::index_sequence_for<TInclude...>{});
+                }
+            }
+            else
+            {
+                const std::atomic<uint32>* Generation = FComponentTypeRegistry::Get().GetLayoutGeneration();
+                uint32 SeenGeneration = Generation->load(std::memory_order_relaxed);
+                FFilterProbes Probes = MakeFilterProbes();
+                bool bProbeFilters = !FiltersAreInert();
 
-                InvokeGrouped(Func, Entity, Bases, Index, TickSink, std::index_sequence_for<TInclude...>{});
+                for (int32 Index = Last; Index-- > Begin;)
+                {
+                    const FEntity Entity = DenseData[Index];
+                    if (Generation->load(std::memory_order_relaxed) != SeenGeneration) [[unlikely]]
+                    {
+                        SeenGeneration = Generation->load(std::memory_order_relaxed);
+                        Probes = MakeFilterProbes();
+                        bProbeFilters = !FiltersAreInert();
+                    }
+                    if (bProbeFilters && Probes.Rejects(Entity))
+                    {
+                        continue;
+                    }
+
+                    InvokeGrouped(Func, Entity, Bases, Index, TickSink, std::index_sequence_for<TInclude...>{});
+                }
             }
 
             CheckWalkDidNotReallocate(Driver, DenseData, DriverPackedBlock);
@@ -737,12 +866,25 @@ namespace Lumina::ECS
             }
         }
 
-        // No With and every excluded pool missing or empty, so no entity can be rejected and a walk may skip the probes.
+        // Any filter slot bound to a real pool, or a With whose missing pool already emptied the view.
+        NODISCARD FORCEINLINE bool HasBoundFilters() const
+        {
+            for (size_t Index = 0; Index < FilterCount; ++Index)
+            {
+                if (bRequiredAt[Index] || Filters[Index] != nullptr)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // No With and every excluded pool missing or empty with no sparse pages, so any first insert bumps LayoutGeneration.
         NODISCARD FORCEINLINE bool FiltersAreInert() const
         {
             for (size_t Index = 0; Index < FilterCount; ++Index)
             {
-                if (bRequiredAt[Index] || (Filters[Index] != nullptr && Filters[Index]->Num() != 0))
+                if (bRequiredAt[Index] || (Filters[Index] != nullptr && (Filters[Index]->Num() != 0 || Filters[Index]->MakeProbe().PageCount != 0)))
                 {
                     return false;
                 }
@@ -770,7 +912,7 @@ namespace Lumina::ECS
             }
         }
 
-        NODISCARD FFilterProbes MakeFilterProbes() const
+        NODISCARD FORCENOINLINE FFilterProbes MakeFilterProbes() const
         {
             FFilterProbes Result;
             for (size_t Index = 0; Index < FilterCount; ++Index)
@@ -925,15 +1067,28 @@ namespace Lumina::ECS
         template<typename TFunc>
         FORCEINLINE void ForEachDirectScan(TFunc Func) const
         {
-            if (FilterCount == 0 || FiltersAreInert())
+            if constexpr (FilterCount == 0)
+            {
+                Lumina::Get<0>(Includes).ForEachDense(Move(Func));
+            }
+            else if (!HasBoundFilters())
             {
                 Lumina::Get<0>(Includes).ForEachDense(Move(Func));
             }
             else
             {
-                // The probes go in by value too, so the predicate carries its pages rather than a pointer.
+                // The probes go in by value and refresh on a layout-generation bump so mid-loop growth stays valid.
+                const std::atomic<uint32>* Generation = FComponentTypeRegistry::Get().GetLayoutGeneration();
                 Lumina::Get<0>(Includes).ForEachDenseWhere(
-                    [Probes = MakeFilterProbes()](FEntity Entity) { return !Probes.Rejects(Entity); },
+                    [this, Generation, SeenGeneration = Generation->load(std::memory_order_relaxed), Probes = MakeFilterProbes()](FEntity Entity) mutable
+                    {
+                        if (Generation->load(std::memory_order_relaxed) != SeenGeneration) [[unlikely]]
+                        {
+                            SeenGeneration = Generation->load(std::memory_order_relaxed);
+                            Probes = MakeFilterProbes();
+                        }
+                        return !Probes.Rejects(Entity);
+                    },
                     Move(Func));
             }
         }
