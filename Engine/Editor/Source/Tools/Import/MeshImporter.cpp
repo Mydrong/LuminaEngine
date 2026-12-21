@@ -540,7 +540,7 @@ namespace Lumina
         }
 
         TVector<TStrongObjectPtr<CMaterialInterface>> GeneratedSlotMaterials(const FMeshResource& Resource, const TVector<int16>& SlotToSource,
-                                                                             const TVector<CMaterialInstance*>& Instances)
+                                                                             const TVector<CMaterialInterface*>& Instances)
         {
             TVector<TStrongObjectPtr<CMaterialInterface>> Slots;
             Slots.SetNum(IntCastChecked<int32>(CountMaterialSlots(Resource)));
@@ -632,12 +632,13 @@ namespace Lumina
 
         // On the main thread, since the renderer may be reading the old buffers mid-frame.
         void ReplaceMeshInPlace(CMesh* Existing, TUniquePtr<FMeshResource>&& NewResource,
-                                CMaterialInterface* OverrideMaterial, const FFixedString& SourcePath,
+                                CMaterialInterface* OverrideMaterial, CImporter* Importer, const FImportRequest& Request,
                                 TVector<TStrongObjectPtr<CMaterialInterface>>&& Generated, const FFixedString& MaterialsDir)
         {
             MainThread::Enqueue([Existing = TStrongObjectPtr<CMesh>(Existing), NewResource = Move(NewResource),
                                  Override = TStrongObjectPtr<CMaterialInterface>(OverrideMaterial),
-                                 Source = FString(*SourcePath), Generated = Move(Generated), MaterialsDir]() mutable
+                                 Owner = TStrongObjectPtr<CImporter>(Importer), Request,
+                                 Generated = Move(Generated), MaterialsDir]() mutable
             {
                 if (!Existing.IsValid())
                 {
@@ -659,7 +660,8 @@ namespace Lumina
 
                 // SetMeshResource rebuilds bounds and buffers and invalidates the resolve cache, so components follow.
                 Existing->SetMeshResource(Move(NewResource));
-                Existing->SourcePath = Source;
+                Existing->SourcePath = FString(*Request.SourcePath);
+                Owner->PrepareImportedAsset(Existing.Get(), Request);
 
                 CPackage* Package = Existing->GetPackage();
                 if (Package == nullptr || !CPackage::SavePackage(Package, Package->GetPackagePath()))
@@ -1503,6 +1505,7 @@ namespace Lumina
 
     void CMeshImporter::BuildAssets(const FImportRequest& Request, FImportResult& OutResult, FScopedSlowTask* Progress)
     {
+        RunPostParseMesh(Request, SourceData);
         FMeshImportOptions Options = BuildOptions(false);
 
         constexpr float kFinalizeBudget = 0.72f;
@@ -1761,7 +1764,7 @@ namespace Lumina
         // The sweep after it compares against this, so it only speaks up when the assets disagree.
         uint32 ExpectedNullSlots = 0;
 
-        TVector<CMaterialInstance*> Instances;
+        TVector<CMaterialInterface*> Instances;
         if (OverrideMaterial.IsValid() && bImportMeshes)
         {
             for (CMesh* Mesh : ResourceToMesh)
@@ -1776,7 +1779,7 @@ namespace Lumina
                 }
             }
         }
-        else if (bImportMaterials && !SourceData.Materials.IsEmpty())
+        else if ((bImportMaterials || !MaterialOverrides.IsEmpty()) && !SourceData.Materials.IsEmpty())
         {
             if (Progress)
             {
@@ -1784,10 +1787,15 @@ namespace Lumina
             }
 
             {
-                Instances = Import::Materials::GenerateMaterials(
-                    TSpan<const FMeshImportMaterial>(SourceData.Materials.GetData(), SourceData.Materials.Num()),
-                    TSpan<CTexture* const>(ImageAssets.GetData(), ImageAssets.Num()),
-                    MaterialsDir, BaseName, CreatedObjects, SourceData.bHasVertexColors);
+                TVector<CMaterialInstance*> Generated;
+                if (bImportMaterials)
+                {
+                    Generated = Import::Materials::GenerateMaterials(
+                        TSpan<const FMeshImportMaterial>(SourceData.Materials.GetData(), SourceData.Materials.Num()),
+                        TSpan<CTexture* const>(ImageAssets.GetData(), ImageAssets.Num()),
+                        MaterialsDir, BaseName, CreatedObjects, SourceData.bHasVertexColors);
+                }
+                Instances = ResolveSourceMaterials(Generated);
 
                 // Each of the four ways a surface ends up materialless is counted, since the symptom is identical.
                 uint32 SurfacesTotal = 0, NoAssignment = 0, OutOfRange = 0, NoSource = 0, NoInstance = 0;
@@ -1876,7 +1884,7 @@ namespace Lumina
         {
             const TVector<int16>& SlotToSource = bMergeMeshes ? SourceData.MergedMaterialSlotToSource : ResourceSlotToSource[Replace.Value];
             TVector<TStrongObjectPtr<CMaterialInterface>> Generated = GeneratedSlotMaterials(*SourceData.Resources[Replace.Value], SlotToSource, Instances);
-            ReplaceMeshInPlace(Replace.Key, Move(SourceData.Resources[Replace.Value]), OverrideMaterial.Get(), Request.SourcePath,
+            ReplaceMeshInPlace(Replace.Key, Move(SourceData.Resources[Replace.Value]), OverrideMaterial.Get(), this, Request,
                                Move(Generated), MaterialsDir);
         }
 
@@ -1943,6 +1951,14 @@ namespace Lumina
             Progress->UpdateMessage("Saving packages...");
         }
 
+        for (const TStrongObjectPtr<CObject>& Object : CreatedObjects)
+        {
+            PrepareImportedAsset(Object.Get(), Request);
+        }
+        for (const TStrongObjectPtr<CObject>& Object : RecookedTextures)
+        {
+            PrepareImportedAsset(Object.Get(), Request);
+        }
         SaveImportedObjects(CreatedObjects, true, OutResult, Progress, kSaveBudget);
         SaveImportedObjects(RecookedTextures, false, OutResult, nullptr, 0.0f);
 
@@ -2017,6 +2033,8 @@ namespace Lumina
             return false;
         }
 
+        RunPostParseMesh(Request, SourceData);
+
         // Reimport replaces this mesh, the clips and materials already imported beside it, and mints no skeleton or clip.
         FMeshImportOptions Options = BuildOptions(false);
         Options.bImportMeshes     = true;
@@ -2059,7 +2077,7 @@ namespace Lumina
 
         TVector<TStrongObjectPtr<CMaterialInterface>> RemappedMaterials;
         RemapMaterialSlots(Mesh->GetMeshResource(), Mesh->Materials, *NewResource, RemappedMaterials);
-        if (CPackage* Package = Mesh->GetPackage(); Package != nullptr && bImportMaterials && !SourceData.Materials.IsEmpty())
+        if (CPackage* Package = Mesh->GetPackage(); Package != nullptr && (bImportMaterials || !MaterialOverrides.IsEmpty()) && !SourceData.Materials.IsEmpty())
         {
             RefreshImportedMaterials(PackageFolder(Package->GetPackagePath()), Mesh->GetName().ToString(), *NewResource, SlotToSource, RemappedMaterials);
         }
@@ -2072,10 +2090,34 @@ namespace Lumina
         if (CPackage* Package = Mesh->GetPackage())
         {
             Package->MarkDirty();
-            RefreshImportedClips(Package->GetPackagePath(), Request);
+            const CSkeletalMesh* SkeletalMesh = Cast<CSkeletalMesh>(Mesh);
+            RefreshImportedClips(Package->GetPackagePath(), SkeletalMesh != nullptr ? SkeletalMesh->Skeleton.Get() : nullptr, Request);
         }
 
         return true;
+    }
+
+    TVector<CMaterialInterface*> CMeshImporter::ResolveSourceMaterials(const TVector<CMaterialInstance*>& Generated) const
+    {
+        TVector<CMaterialInterface*> Resolved;
+        Resolved.SetNum(SourceData.Materials.Num());
+        for (int32 Index = 0; Index < Resolved.Num(); ++Index)
+        {
+            const FStringView Name = SourceData.Materials[Index].Name.View();
+            const auto Override = Algo::FindIf(MaterialOverrides, [Name](const SImportMaterialOverride& Candidate)
+            {
+                return Candidate.Material.IsValid() && MatchesWildcard(Name, Candidate.SourceMaterial.View());
+            });
+            if (Override != MaterialOverrides.end())
+            {
+                Resolved[Index] = Override->Material.Get();
+            }
+            else if (Index < Generated.Num())
+            {
+                Resolved[Index] = Generated[Index];
+            }
+        }
+        return Resolved;
     }
 
     void CMeshImporter::RefreshImportedMaterials(const FFixedString& MeshFolder, const FString& MeshName, const FMeshResource& NewResource,
@@ -2086,13 +2128,17 @@ namespace Lumina
 
         FImportResult Result;
         TVector<TStrongObjectPtr<CObject>> Recooked;
-        const TVector<CTexture*> ImageAssets = ImportSourceImages(TexturesDir, Result.CreatedObjects, Recooked);
-        const TVector<CMaterialInstance*> Instances = Import::Materials::GenerateMaterials(
-            TSpan<const FMeshImportMaterial>(SourceData.Materials.GetData(), SourceData.Materials.Num()),
-            TSpan<CTexture* const>(ImageAssets.GetData(), ImageAssets.Num()),
-            MaterialsDir, FFixedString(*MeshName), Result.CreatedObjects, SourceData.bHasVertexColors);
+        TVector<CMaterialInstance*> Generated;
+        if (bImportMaterials)
+        {
+            const TVector<CTexture*> ImageAssets = ImportSourceImages(TexturesDir, Result.CreatedObjects, Recooked);
+            Generated = Import::Materials::GenerateMaterials(
+                TSpan<const FMeshImportMaterial>(SourceData.Materials.GetData(), SourceData.Materials.Num()),
+                TSpan<CTexture* const>(ImageAssets.GetData(), ImageAssets.Num()),
+                MaterialsDir, FFixedString(*MeshName), Result.CreatedObjects, SourceData.bHasVertexColors);
+        }
 
-        AdoptGeneratedMaterials(InOutMaterials, GeneratedSlotMaterials(NewResource, SlotToSource, Instances), MaterialsDir);
+        AdoptGeneratedMaterials(InOutMaterials, GeneratedSlotMaterials(NewResource, SlotToSource, ResolveSourceMaterials(Generated)), MaterialsDir);
 
         SaveImportedObjects(Result.CreatedObjects, true, Result, nullptr, 0.0f);
         SaveImportedObjects(Recooked, false, Result, nullptr, 0.0f);
@@ -2103,7 +2149,7 @@ namespace Lumina
         Result.Finish(FImportRequest{ FFixedString(), FFixedString(), true });
     }
 
-    void CMeshImporter::RefreshImportedClips(const FFixedString& MeshPackagePath, const FImportRequest& Request)
+    void CMeshImporter::RefreshImportedClips(const FFixedString& MeshPackagePath, CSkeleton* Skeleton, const FImportRequest& Request)
     {
         FFixedString MeshPath = MeshPackagePath;
         if (VFS::HasExtension(MeshPath, ".lasset"))
@@ -2114,7 +2160,9 @@ namespace Lumina
         FFixedString FilePrefix = LastSlash == Constants::kIndexNone ? FFixedString() : MeshPath.Mid(0, LastSlash + 1);
         FilePrefix.Append(VFS::FileName(Request.SourcePath, true));
 
-        int32 Refreshed = 0;
+        // A file holding several meshes names them File_Mesh, so its clips sit under the file's name rather than the mesh's.
+        const FFixedString* NewClipPrefix = &MeshPath;
+        TVector<TPair<TUniquePtr<FAnimationResource>*, CAnimation*>> Matched;
         for (TUniquePtr<FAnimationResource>& Clip : SourceData.Animations)
         {
             if (!Clip)
@@ -2122,24 +2170,61 @@ namespace Lumina
                 continue;
             }
             const FString Suffix = ClipSuffix(SourceData, *Clip);
-            // A file holding several meshes names them File_Mesh, so its clips sit under the file's name rather than the mesh's.
             CAnimation* Existing = FindAnimationToOverwrite(SiblingAssetPath(MeshPath, Suffix));
             if (Existing == nullptr)
             {
                 Existing = FindAnimationToOverwrite(SiblingAssetPath(FilePrefix, Suffix));
+                NewClipPrefix = Existing != nullptr ? &FilePrefix : NewClipPrefix;
             }
-            if (Existing == nullptr)
-            {
-                continue;
-            }
-            AnimCompression::Build(*Clip);
-            ReplaceAnimationInPlace(Existing, Move(Clip), nullptr);
-            ++Refreshed;
+            Matched.Emplace(&Clip, Existing);
         }
-        if (Refreshed > 0)
+
+        int32 Refreshed = 0;
+        int32 Created = 0;
+        for (auto& [Clip, Existing] : Matched)
         {
-            LOG_INFO("Reimport: refreshed {} clip(s) imported beside '{}'.", Refreshed, *MeshPath);
+            if (Existing != nullptr)
+            {
+                AnimCompression::Build(**Clip);
+                ReplaceAnimationInPlace(Existing, Move(*Clip), nullptr);
+                ++Refreshed;
+            }
+            else if (bImportAnimations && Skeleton != nullptr)
+            {
+                const FFixedString Path = SiblingAssetPath(*NewClipPrefix, ClipSuffix(SourceData, **Clip));
+                AnimCompression::Build(**Clip);
+                CreateAnimationAt(Path, Move(*Clip), Skeleton);
+                ++Created;
+            }
         }
+        if (Refreshed + Created > 0)
+        {
+            LOG_INFO("Reimport: refreshed {} and created {} clip(s) beside '{}'.", Refreshed, Created, *MeshPath);
+        }
+    }
+
+    void CMeshImporter::CreateAnimationAt(const FFixedString& Path, TUniquePtr<FAnimationResource>&& Clip, CSkeleton* Skeleton)
+    {
+        MainThread::Enqueue([Path, Clip = Move(Clip), Skeleton = TStrongObjectPtr<CSkeleton>(Skeleton)]() mutable
+        {
+            TStrongObjectPtr<CAnimation> Animation = CFactory::CreateNewOf<CAnimation>(Path);
+            if (Animation == nullptr)
+            {
+                LOG_ERROR("[Import] Could not create the clip '{}'.", *Path);
+                return;
+            }
+            Animation->AnimationResource = Move(Clip);
+            Animation->AnimationResource->RebuildSyncTrack();
+            Animation->Skeleton = Skeleton;
+
+            CPackage* Package = Animation->GetPackage();
+            if (Package == nullptr || !CPackage::SavePackage(Package, Package->GetPackagePath()))
+            {
+                LOG_ERROR("[Import] Created '{}' in memory but could not save it.", *Path);
+                return;
+            }
+            FAssetRegistry::Get().AssetSaved(Animation.Get());
+        });
     }
 
     void CMeshImporter::DrawSourcePreview()

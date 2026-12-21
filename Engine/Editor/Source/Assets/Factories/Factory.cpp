@@ -17,28 +17,17 @@
 namespace Lumina
 {
 
-    static CFactoryRegistry* FactoryRegistry = nullptr;
-    
-    CFactoryRegistry& CFactoryRegistry::Get()
+    TVector<CFactory*> CFactory::GetFactories()
     {
-        static FOnceFlag Flag;
-        CallOnce(Flag, []()
-        {
-            FactoryRegistry = NewRootedObject<CFactoryRegistry>();
-        });
-
-        return *FactoryRegistry;
+        TVector<CFactory*> Factories;
+        ForEachSubclassDefault<CFactory>([&Factories](CFactory& Factory) { Factories.Add(&Factory); });
+        return Factories;
     }
 
-    void CFactoryRegistry::RegistryFactory(CFactory* Factory)
-    {
-        Factories.Add(Factory);
-    }
-
-    CFactory* CFactoryRegistry::FindFactory(CClass* Class) const
+    CFactory* CFactory::FindFactory(CClass* Class)
     {
         CFactory* Found = nullptr;
-        for (CFactory* Factory : Factories)
+        for (CFactory* Factory : GetFactories())
         {
             CClass* AssetClass = Factory != nullptr ? Factory->GetAssetClass() : nullptr;
             if (AssetClass != nullptr && Class->IsChildOf(AssetClass) && (Found == nullptr || AssetClass == Class))
@@ -49,10 +38,6 @@ namespace Lumina
         return Found;
     }
 
-    void CFactory::PostCreateCDO()
-    {
-        CFactoryRegistry::Get().RegistryFactory(this);
-    }
     
     namespace
     {
@@ -66,7 +51,7 @@ namespace Lumina
                 return nullptr;
             }
 
-            TStrongObjectPtr<CObject> New = Make(FName(VFS::FileName(Path, true)), Package);
+            TStrongObjectPtr<CObject> New = Make(FName(VFS::AssetName(Path)), Package);
             if (New == nullptr)
             {
                 CFactory::DiscardNewPackage(Package);

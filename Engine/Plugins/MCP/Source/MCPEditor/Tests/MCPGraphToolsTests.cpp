@@ -45,7 +45,7 @@ TEST(MCPGraphTools, ADescribedNodeCarriesItsPinTypesAndProblems)
     TStrongObjectPtr<CEdNodeGraph> Graph = NewObject<CEdNodeGraph>(CPackage::CreatePackage("/MCPGraphTools/Describe"), "Graph");
     CEdGraphNode* Node = Graph->CreateNode(CEdGraphNode::StaticClass());
     Node->CreateExecutionPin("Then", ENodePinDirection::Output);
-    Node->CreatePin(CEdNodeGraphPin::StaticClass(), "Value", ENodePinDirection::Input);
+    Node->CreatePin<FEdNodeGraphPin>("Value", ENodePinDirection::Input);
     Node->AddError({ "Missing Input", "Value is not connected.", Node });
 
     SGraphNodeInfo Info;
@@ -72,7 +72,7 @@ namespace MCPGraphToolsTestsInternal
 
     TEST_F(MCPGraphToolsetTest, EveryToolRefusesWithoutAnEditorTab)
     {
-        const char* Expected = "The editor UI is not running.";
+        const char* Expected = "The editor has no tools running.";
         ExpectRefused("graph.describe", R"({"Tab":"Nothing"})", Expected);
         ExpectRefused("graph.list_node_types", R"({"Tab":"Nothing"})", Expected);
         ExpectRefused("graph.node", R"({"Tab":"Nothing","NodeType":"CEdGraphNode"})", Expected);

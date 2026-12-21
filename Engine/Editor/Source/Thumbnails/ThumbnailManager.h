@@ -2,14 +2,15 @@
 #include "Containers/HashTable.h"
 #include "Containers/Vector.h"
 #include "Containers/Function.h"
-#include "Core/Object/Object.h"
-#include "Core/Object/ObjectMacros.h"
+#include "Core/Delegates/Delegate.h"
 #include "Core/Object/ObjectHandleTyped.h"
 #include "Core/Object/Package/Thumbnail/PackageThumbnail.h"
 #include "Core/Threading/Thread.h"
 #include "GUID/GUID.h"
 #include "Memory/SmartPtr.h"
-#include "ThumbnailManager.generated.h"
+
+struct ImDrawList;
+struct ImVec2;
 
 namespace Lumina
 {
@@ -20,10 +21,30 @@ namespace Lumina
 
 namespace Lumina
 {
-    REFLECT()
-    class CThumbnailManager : public CObject
+    // Only called for a resident asset, since loading one to draw a tile races the editor's loader.
+    using FAssetTilePainterFn = TFunction<void(CObject* Asset, ImDrawList& DrawList, const ImVec2& Min, const ImVec2& Max)>;
+
+    // What a tile action started, polled until it ends and stopped early by a second click.
+    struct FAssetTilePreview
     {
-        GENERATED_BODY()
+        TFunction<bool()> IsRunning;
+        TFunction<void()> Stop;
+    };
+
+    // A button drawn over a hovered tile, such as play on a sound.
+    struct FAssetTileAction
+    {
+        const char* Icon       = nullptr;
+        const char* ActiveIcon = nullptr;
+
+        // Only called with the asset resident, and an empty preview means nothing started.
+        TFunction<FAssetTilePreview(CObject* Asset)> Start;
+    };
+
+
+    // Owned by FEditorEngine and reached through Get, which builds it the first time the editor asks.
+    class EDITOR_API FThumbnailManager
+    {
     public:
 
         // Populates a freshly-spun-up FThumbnailScene with what the asset's thumbnail should show; camera is already created and active.
@@ -32,12 +53,14 @@ namespace Lumina
         // Draws a curve or gradient straight into Out with no world or GPU, and false falls through to the renderer.
         using FThumbnailPainterFn = TFunction<bool(CObject* Asset, uint32 Size, FPackageThumbnail& Out)>;
 
-        CThumbnailManager();
-        ~CThumbnailManager();
+        FThumbnailManager();
+        ~FThumbnailManager();
+        FThumbnailManager(const FThumbnailManager&) = delete;
+        FThumbnailManager& operator=(const FThumbnailManager&) = delete;
 
         void Initialize();
 
-        static CThumbnailManager& Get();
+        static FThumbnailManager& Get();
 
         // Null until ready, and a miss starts an async resolve, so callers show a generic icon meanwhile.
         FPackageThumbnail* GetThumbnailForPackage(const FName& Package);
@@ -61,6 +84,12 @@ namespace Lumina
 
         // Same hierarchy matching, and a painter wins over a renderer registered for the same class.
         void RegisterThumbnailPainter(CClass* AssetClass, FThumbnailPainterFn Painter);
+
+        // A live drawing over a resident asset's content browser tile, matched up the class hierarchy like the rest.
+        void RegisterTilePainter(CClass* AssetClass, FAssetTilePainterFn Painter);
+        void RegisterTileAction(CClass* AssetClass, FAssetTileAction Action);
+        FAssetTilePainterFn* FindTilePainter(CClass* AssetClass);
+        const FAssetTileAction* FindTileAction(CClass* AssetClass);
 
         // Generate a fresh thumbnail for Asset into Package's slot; false if no renderer is registered (caller can fall back to viewport-grab).
         bool GenerateThumbnail(CObject* Asset, CPackage* Package);
@@ -133,6 +162,8 @@ namespace Lumina
 
         THashMap<CClass*, FThumbnailRendererFn> ThumbnailRenderers;
         THashMap<CClass*, FThumbnailPainterFn>  ThumbnailPainters;
+        THashMap<CClass*, FAssetTilePainterFn>  TilePainters;
+        THashMap<CClass*, FAssetTileAction>     TileActions;
 
         // Building a scene idles the device and allocates about 40 render targets, so it is kept until a short idle.
         TUniquePtr<FThumbnailScene> PersistentScene;
@@ -145,5 +176,8 @@ namespace Lumina
         void ClearPendingRequest();
 
         std::atomic<bool> bRegistryDirty{false};
+
+        FDelegateHandle PackageDestroyedHandle;
+        FDelegateHandle RegistryUpdatedHandle;
     };
 }

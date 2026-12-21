@@ -158,17 +158,201 @@ namespace Lumina
         PROPERTY()
         bool Recursive = true;
 
-        // Mip policy for imported textures. UI skips the mip chain.
-        PROPERTY()
-        ETextureGroup TextureGroup = ETextureGroup::World;
-
-        // JSON object of importer properties, such as {"bImportAsPrefab": true}.
+        // JSON object of importer settings, such as bImportAsPrefab or a texture Group, laid over the rules and the preset. A directory import gives each importer only the keys it has.
         PROPERTY()
         FString Settings;
+
+        // GUID or content path of an import preset, laid over the project's import rules before Settings. A directory import uses it only for files its importer reads.
+        PROPERTY()
+        FString Preset;
 
         // Reimport existing assets in place instead of skipping the file.
         PROPERTY()
         bool ReplaceExisting = false;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SReimportAssetParams
+    {
+        GENERATED_BODY()
+
+        // GUID or content path of the asset, from assets.search.
+        PROPERTY()
+        FString Asset;
+
+        // OS path of a different source file, or empty for the one the asset was imported from.
+        PROPERTY()
+        FString Source;
+
+        // JSON object of importer properties merged over the settings the asset was last imported with.
+        PROPERTY()
+        FString Settings;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportSettingsParams
+    {
+        GENERATED_BODY()
+
+        // OS path of a source file, whose extension picks the importer.
+        PROPERTY()
+        FString Source;
+
+        // Importer class such as CTextureImporter, or a file extension such as gltf, used when Source is empty.
+        PROPERTY()
+        FString Importer;
+
+        // Content folder the file would import into, which decides the matching rules.
+        PROPERTY()
+        FString DestinationFolder;
+
+        // GUID or content path of an import preset laid over the rules.
+        PROPERTY()
+        FString Preset;
+
+        // JSON object of importer settings laid over the preset.
+        PROPERTY()
+        FString Settings;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportSettingsResult
+    {
+        GENERATED_BODY()
+
+        PROPERTY()
+        FString Importer;
+
+        // Every setting the import would use, as a JSON object.
+        PROPERTY()
+        FString Settings;
+
+        // Only the settings that differ from the importer's defaults, the form presets and Settings take.
+        PROPERTY()
+        FString Changed;
+
+        // Names of the project rules that matched.
+        PROPERTY()
+        TVector<FString> Rules;
+
+        // Content paths of the presets made for this importer.
+        PROPERTY()
+        TVector<FString> Presets;
+
+        // Struct types an entry of the Processors setting can name, each with its default data.
+        PROPERTY()
+        TVector<FString> Processors;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SSaveImportPresetParams
+    {
+        GENERATED_BODY()
+
+        // Content path of the preset, such as /Game/Content/Import/P_Creatures. A preset already there is updated in place.
+        PROPERTY()
+        FString Path;
+
+        // Importer class such as CGLTFImporter, or a file extension such as gltf.
+        PROPERTY()
+        FString Importer;
+
+        // JSON object of importer settings laid over the importer's defaults.
+        PROPERTY()
+        FString Settings;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportRuleEntry
+    {
+        GENERATED_BODY()
+
+        PROPERTY()
+        FString Name;
+
+        PROPERTY()
+        bool bEnabled = true;
+
+        // Wildcards over the source file name, such as *_N.png. Empty matches every file.
+        PROPERTY()
+        FString SourcePattern;
+
+        // Wildcards over the destination asset path, such as /Game/Content/Creatures/*. Empty matches everywhere.
+        PROPERTY()
+        FString DestinationPattern;
+
+        // GUID or content path of the import preset the rule lays on.
+        PROPERTY()
+        FString Preset;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportRulesResult
+    {
+        GENERATED_BODY()
+
+        // In the order they apply, each laying its preset over what the earlier ones left.
+        PROPERTY()
+        TVector<SImportRuleEntry> Rules;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SSetImportRulesParams
+    {
+        GENERATED_BODY()
+
+        // The whole list, replacing the project's rules.
+        PROPERTY()
+        TVector<SImportRuleEntry> Rules;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportStatusParams
+    {
+        GENERATED_BODY()
+
+        // GUID or content path of an asset, or a content folder whose assets are all checked.
+        PROPERTY()
+        FString Path;
+
+        // Report only assets whose source, rules, preset or processors changed since their import.
+        PROPERTY()
+        bool bOnlyOutOfDate = false;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportStatusEntry
+    {
+        GENERATED_BODY()
+
+        PROPERTY()
+        FString Path;
+
+        // NotImported, UpToDate, SourceChanged, SettingsChanged or SourceMissing.
+        PROPERTY()
+        FString Status;
+
+        PROPERTY()
+        FString Detail;
+
+        // The source file, the preset and the settings that differ from the importer's defaults.
+        PROPERTY()
+        FString Source;
+
+        PROPERTY()
+        FString Preset;
+
+        PROPERTY()
+        FString Settings;
+    };
+
+    REFLECT()
+    struct MCPEDITOR_API SImportStatusResult
+    {
+        GENERATED_BODY()
+
+        PROPERTY()
+        TVector<SImportStatusEntry> Assets;
     };
 
     REFLECT()
@@ -315,7 +499,7 @@ namespace Lumina
     {
         GENERATED_BODY()
 
-        // GUID or content path of the asset.
+        // GUID or content path of the asset, which may also name a .lasset file the registry refused.
         PROPERTY()
         FString Asset;
 
@@ -468,6 +652,30 @@ namespace Lumina
         // Import a source file, or every importable file in a directory, into a content folder. Existing assets are skipped unless ReplaceExisting, so a rerun resumes an import that timed out.
         FUNCTION()
         static FString Import(const SImportAssetsParams& Params, SImportAssetsResult& Result);
+
+        // Rebuild an asset from its source with the settings it was last imported with, then save it. Keeps its GUID and references.
+        FUNCTION()
+        static FString Reimport(const SReimportAssetParams& Params, SPathOpResult& Result);
+
+        // Whether imported assets are out of date with their source file, import rules, preset or processors, and what they were imported with.
+        FUNCTION(ReadOnly)
+        static FString ImportStatus(const SImportStatusParams& Params, SImportStatusResult& Result);
+
+        // The settings an import would use after the project's rules, a preset and Settings, with the presets and processors that could apply. Imports nothing.
+        FUNCTION(ReadOnly)
+        static FString ImportSettings(const SImportSettingsParams& Params, SImportSettingsResult& Result);
+
+        // Create or update an import preset holding an importer's settings, for assets.import Preset and for import rules.
+        FUNCTION()
+        static FString SaveImportPreset(const SSaveImportPresetParams& Params, SPathOpResult& Result);
+
+        // The project's import rules, which pick a preset by source file name and destination folder.
+        FUNCTION(ReadOnly)
+        static FString ImportRules(SImportRulesResult& Result);
+
+        // Replace the project's import rules and save them to Config/ImportSettings.json.
+        FUNCTION()
+        static FString SetImportRules(const SSetImportRulesParams& Params, SImportRulesResult& Result);
 
         // List every asset class assets.create can make.
         FUNCTION(ReadOnly)

@@ -20,9 +20,13 @@
 #include "FileSystem/FileSystem.h"
 #include "Paths/Paths.h"
 #include "Platform/Filesystem/PlatformFilesystem.h"
+#include "Scripting/ScriptTypeRegistry.h"
 #include "Session/SessionOps.h"
 #include "Tools/Import/Importer.h"
-#include "Tools/Import/TextureImporter.h"
+#include "Config/Config.h"
+#include "Core/Object/InstancedStruct.h"
+#include "Core/Serialization/Structured/JsonStructuredArchive.h"
+#include "Tools/Import/ImportPipeline.h"
 #include "UI/Tools/EditorAssetActions.h"
 
 namespace Lumina::MCP
@@ -107,70 +111,114 @@ namespace Lumina::MCP
             return Destination;
         }
 
-        // Settings names only fields of the importer class, so one call can carry keys for several formats.
-        bool ApplyAssetImporterSettings(CImporter* Importer, const FJsonValue& Settings, FString& OutError)
+        bool ParseSettings(const FString& Text, FJsonValue& Out, FString& OutError)
+        {
+            Out = FJsonValue::MakeObject();
+            if (!Text.IsEmpty() && (!FJsonValue::Parse(Text, Out) || !Out.IsObject()))
+            {
+                OutError = "Settings must be a JSON object of importer settings.";
+                return false;
+            }
+            return true;
+        }
+
+        // A key no importer has is a typo, so it is refused before anything imports.
+        bool CheckImporterSettings(const FJsonValue& Settings, FString& OutError)
         {
             for (const FJsonMember& Setting : Settings.Members())
             {
-                Agent::FResolvedProperty Target;
-                FString Ignored;
-                if (!Agent::ResolvePropertyPath(Importer->GetClass(), Importer, Setting.Key.View(), Target, Ignored))
+                const bool bKnown = Algo::AnyOf(CImporter::GetImporters(), [&](CImporter* ImporterCDO)
                 {
-                    continue;
-                }
-                const Agent::FMarshalResult Result = Agent::ReadProperty(Setting.Value, Target.Property, Target.ValuePtr,
-                    Setting.Key.View());
-                if (!Result.IsValid())
+                    return ImportPipeline::IsSetting(ImporterCDO->GetClass(), Setting.Key.View());
+                });
+                if (!bKnown)
                 {
-                    OutError = Result.Error;
+                    OutError = Lumina::Format("'{}' is not a setting of any importer.", Setting.Key.View());
                     return false;
                 }
             }
             return true;
         }
 
-        bool ReimportExistingAsset(CImporter* Importer, const FFixedString& Destination, const FString& SourcePath,
-            SImportAssetsResult& Out, const FString& FileName)
+        // One call can carry keys for several formats, so each importer takes only the ones it has.
+        FJsonValue SettingsFor(const CClass* ImporterClass, const FJsonValue& Settings)
         {
-            const FAssetDataPtr Data = FAssetRegistry::Get().GetAssetByPath(FStringView(*Destination, Destination.Len()));
-            if (Data == nullptr)
+            FJsonValue Own = FJsonValue::MakeObject();
+            for (const FJsonMember& Setting : Settings.Members())
+            {
+                if (ImportPipeline::IsSetting(ImporterClass, Setting.Key.View()))
+                {
+                    Own.Set(Setting.Key.View(), Setting.Value);
+                }
+            }
+            return Own;
+        }
+
+        bool ResolvePreset(const FString& Reference, CImportPreset*& OutPreset, FString& OutError)
+        {
+            OutPreset = nullptr;
+            if (Reference.IsEmpty())
+            {
+                return true;
+            }
+            CObject* Object = nullptr;
+            if (!Agent::ResolveAssetObject(FStringView(Reference), Object, OutError))
             {
                 return false;
             }
-            CObject* Asset = LoadObject<CObject>(Data->AssetGUID);
-            if (Asset == nullptr || !Importer->CanReimport(Asset->GetClass()))
+            OutPreset = Cast<CImportPreset>(Object);
+            if (OutPreset == nullptr)
             {
+                OutError = Lumina::Format("{} is not an import preset.", Reference);
                 return false;
             }
-            // Reimport reads the importer's parsed source, as the content browser's reimport does after its parse step.
-            const FImportRequest Request{ FFixedString(*SourcePath), FFixedString() };
+            return true;
+        }
+
+        // A class name such as CGLTFImporter, or a file extension the importer reads.
+        CClass* ResolveImporterClass(FStringView Name)
+        {
+            for (CImporter* ImporterCDO : CImporter::GetImporters())
+            {
+                if (ImporterCDO->GetClass()->GetName() == FName(Name))
+                {
+                    return ImporterCDO->GetClass();
+                }
+            }
+            const FString Extension = Name.StartsWith(".") ? FString(Name) : FString(".") + FString(Name);
+            CImporter* ByExtension = CImporter::FindImporterForExtension(FStringView(Extension));
+            return ByExtension != nullptr ? ByExtension->GetClass() : nullptr;
+        }
+
+        // Parses, rebuilds and saves, leaving the asset unchanged in memory and on disk when any step fails.
+        bool ReimportAndSave(CImporter* Importer, CObject* Asset, const FImportRequest& Request, FString& OutError)
+        {
             FString ParseError;
-            const bool bReimported = Importer->ParseSource(Request, ParseError, nullptr) && Importer->ReimportAsset(Asset, Request, nullptr);
+            const bool bReimported = Importer->ParseSource(Request, ParseError, nullptr) && Importer->Reimport(Asset, Request, nullptr);
             Importer->ReleaseSourceData();
             if (!bReimported)
             {
-                Out.Failed.Add(FileName + ": the reimport failed and the asset was left unchanged" + (ParseError.IsEmpty() ? FString() : FString(" (") + ParseError + ")"));
-                return true;
+                OutError = "the reimport failed and the asset was left unchanged" + (ParseError.IsEmpty() ? FString() : FString(" (") + ParseError + ")");
+                return false;
             }
             CPackage* Package = Asset->GetPackage();
             if (Package == nullptr || !CPackage::SavePackage(Package, Package->GetPackagePath()))
             {
-                Out.Failed.Add(FileName + ": reimported in memory but could not be saved");
-                return true;
+                OutError = "reimported in memory but could not be saved";
+                return false;
             }
             FAssetRegistry::Get().AssetSaved(Asset);
             AssetEvents::BroadcastAssetDataChanged(Asset);
-            Out.Imported.Emplace(*Destination);
             return true;
         }
 
         void ImportAssetFile(FStringView File, const FString& Folder, const SImportAssetsParams& In,
-            const FJsonValue& Settings, SImportAssetsResult& Out)
+            const FJsonValue& Settings, CImportPreset* Preset, SImportAssetsResult& Out)
         {
             const FString SourcePath(File);
             const FString FileName(VFS::FileName(File));
 
-            CImporter* ImporterCDO = CImporterRegistry::Get().FindImporterForExtension(VFS::Extension(File));
+            CImporter* ImporterCDO = CImporter::FindImporterForExtension(VFS::Extension(File));
             if (ImporterCDO == nullptr)
             {
                 return;
@@ -186,34 +234,51 @@ namespace Lumina::MCP
                 return;
             }
 
-            CImporter* Importer = CImporterRegistry::CreateImporterOfClass(ImporterCDO->GetClass());
-            if (CTextureImporter* TextureImporter = Cast<CTextureImporter>(Importer))
+            // A directory mixes formats, so a preset for one importer simply does not apply to the others.
+            const FImportRequest Request{ FFixedString(*SourcePath), Destination, In.ReplaceExisting };
+            ImportPipeline::FImportSetup Setup;
+            if (ImportPipeline::PresetAppliesTo(Preset, ImporterCDO->GetClass()))
             {
-                TextureImporter->Group = In.TextureGroup;
+                Setup.Preset = TStrongObjectPtr<CImportPreset>(Preset);
             }
 
+            Setup.Overrides = SettingsFor(ImporterCDO->GetClass(), Settings);
+
             FString SettingsError;
-            if (!ApplyAssetImporterSettings(Importer, Settings, SettingsError))
+            CImporter* Importer = ImportPipeline::CreateImporter(ImporterCDO->GetClass(), Request, Setup, SettingsError);
+            if (Importer == nullptr)
             {
-                CImporterRegistry::DestroyImporter(Importer);
                 Out.Failed.Add(FileName + ": " + SettingsError);
                 return;
             }
 
             // Updating in place, as the content browser's reimport does, keeps the GUID and every reference to it.
-            if (In.ReplaceExisting && ReimportExistingAsset(Importer, Destination, SourcePath, Out, FileName))
+            if (In.ReplaceExisting)
             {
-                CImporterRegistry::DestroyImporter(Importer);
-                return;
+                const FAssetDataPtr Data = FAssetRegistry::Get().GetAssetByPath(FStringView(*Destination, Destination.Len()));
+                CObject* Asset = Data != nullptr ? LoadObject<CObject>(Data->AssetGUID) : nullptr;
+                if (Asset != nullptr && Importer->CanReimport(Asset->GetClass()))
+                {
+                    FString Error;
+                    if (ReimportAndSave(Importer, Asset, Request, Error))
+                    {
+                        Out.Imported.Emplace(*Destination);
+                    }
+                    else
+                    {
+                        Out.Failed.Add(FileName + ": " + Error);
+                    }
+                    CImporter::DestroyImporter(Importer);
+                    return;
+                }
             }
 
             // Importers with a settings step read the source here, and building without it produces nothing.
-            const FImportRequest Request{ FFixedString(*SourcePath), Destination, In.ReplaceExisting };
             FImportResult Result;
             FString ParseError;
             if (Importer->ParseSource(Request, ParseError, nullptr))
             {
-                Importer->BuildAssets(Request, Result, nullptr);
+                Importer->Build(Request, Result, nullptr);
             }
             else
             {
@@ -232,7 +297,7 @@ namespace Lumina::MCP
             }
 
             Result.Finish(Request);
-            CImporterRegistry::DestroyImporter(Importer);
+            CImporter::DestroyImporter(Importer);
 
             if (Result.Succeeded())
             {
@@ -252,13 +317,13 @@ namespace Lumina::MCP
         }
 
         void ImportAssetDirectory(FStringView Directory, const FString& Folder, const SImportAssetsParams& In,
-            const FJsonValue& Settings, SImportAssetsResult& Out)
+            const FJsonValue& Settings, CImportPreset* Preset, SImportAssetsResult& Out)
         {
             Filesystem::IterateDirectory(Directory, [&](const Filesystem::FDirectoryEntry& Entry)
             {
                 if (!Entry.IsDirectory())
                 {
-                    ImportAssetFile(Entry.FullPath, Folder, In, Settings, Out);
+                    ImportAssetFile(Entry.FullPath, Folder, In, Settings, Preset, Out);
                     return;
                 }
 
@@ -274,7 +339,7 @@ namespace Lumina::MCP
                     return;
                 }
 
-                ImportAssetDirectory(Entry.FullPath, SubFolder, In, Settings, Out);
+                ImportAssetDirectory(Entry.FullPath, SubFolder, In, Settings, Preset, Out);
             });
         }
 
@@ -553,13 +618,11 @@ namespace Lumina
             return Lumina::Format("{} does not exist.", In.Source);
         }
 
-        FJsonValue Settings = FJsonValue::MakeObject();
-        if (!In.Settings.IsEmpty())
+        FJsonValue Settings;
+        CImportPreset* Preset = nullptr;
+        if (!ParseSettings(In.Settings, Settings, Error) || !CheckImporterSettings(Settings, Error) || !ResolvePreset(In.Preset, Preset, Error))
         {
-            if (!FJsonValue::Parse(In.Settings, Settings) || !Settings.IsObject())
-            {
-                return "Settings must be a JSON object of importer properties.";
-            }
+            return Error;
         }
 
         size_t Created = 0;
@@ -570,14 +633,264 @@ namespace Lumina
 
         if (Filesystem::IsDirectory(Source))
         {
-            ImportAssetDirectory(Source, In.DestinationFolder, In, Settings, Out);
+            ImportAssetDirectory(Source, In.DestinationFolder, In, Settings, Preset, Out);
         }
         else
         {
-            ImportAssetFile(Source, In.DestinationFolder, In, Settings, Out);
+            CImporter* ImporterCDO = CImporter::FindImporterForExtension(VFS::Extension(Source));
+            if (Preset != nullptr && ImporterCDO != nullptr && !ImportPipeline::PresetAppliesTo(Preset, ImporterCDO->GetClass()))
+            {
+                return Lumina::Format("{} is a preset for {}, not for {}.", In.Preset, Preset->Importer.IsValid() ? Preset->Importer->GetName().ToString() : FString("no importer"), ImporterCDO->GetClass()->GetName());
+            }
+            ImportAssetFile(Source, In.DestinationFolder, In, Settings, Preset, Out);
         }
 
         return {};
+    }
+
+    FString CAssetsToolset::Reimport(const SReimportAssetParams& In, SPathOpResult& Out)
+    {
+        using namespace MCP;
+        using namespace MCP::MCPAssetToolsInternal;
+        CObject* Object = nullptr;
+        FString Error;
+        if (!Agent::ResolveAssetObject(FStringView(In.Asset), Object, Error))
+        {
+            return Error;
+        }
+
+        FJsonValue Settings;
+        if (!ParseSettings(In.Settings, Settings, Error))
+        {
+            return Error;
+        }
+
+        const FFixedString Source = In.Source.IsEmpty() ? FFixedString() : Paths::Normalize(FStringView(In.Source));
+        FImportRequest Request;
+        CImporter* Importer = ImportPipeline::CreateReimporter(Cast<CAsset>(Object), FStringView(*Source, Source.Len()), Request, Error);
+        if (Importer == nullptr)
+        {
+            return Error;
+        }
+
+        const bool bReimported = ImportPipeline::ApplySettings(Importer, Settings, Error) && ReimportAndSave(Importer, Object, Request, Error);
+        CImporter::DestroyImporter(Importer);
+        if (!bReimported)
+        {
+            return Error;
+        }
+        Out.Path = FString(*Object->GetPackage()->GetPackagePath());
+        return {};
+    }
+
+    FString CAssetsToolset::ImportStatus(const SImportStatusParams& In, SImportStatusResult& Out)
+    {
+        using namespace MCP;
+        using namespace MCP::MCPAssetToolsInternal;
+
+        auto Describe = [&](CAsset* Asset)
+        {
+            SImportStatusEntry Entry;
+            Entry.Path = FString(*Asset->GetPackage()->GetPackagePath());
+            const ImportPipeline::EImportStatus Status = ImportPipeline::GetImportStatus(Asset, Entry.Detail);
+            if (In.bOnlyOutOfDate && !ImportPipeline::IsOutOfDate(Status))
+            {
+                return;
+            }
+            const SImportRecord& Record = Asset->GetImportRecord();
+            Entry.Status   = ImportPipeline::ToString(Status);
+            Entry.Preset   = Record.Preset;
+            Entry.Settings = Record.Settings;
+            Entry.Source   = ImportPipeline::FindSourcePath(Asset);
+            Out.Assets.Add(Lumina::Move(Entry));
+        };
+
+        CObject* Object = nullptr;
+        FString Error;
+        if (Agent::ResolveAssetObject(FStringView(In.Path), Object, Error))
+        {
+            if (CAsset* Asset = Cast<CAsset>(Object))
+            {
+                Describe(Asset);
+            }
+            return {};
+        }
+
+        if (!VFS::IsDirectory(FStringView(In.Path)))
+        {
+            return Error;
+        }
+        for (CAsset* Asset : ImportPipeline::FindImportedAssets(FStringView(In.Path)))
+        {
+            Describe(Asset);
+        }
+        return {};
+    }
+
+    FString CAssetsToolset::ImportSettings(const SImportSettingsParams& In, SImportSettingsResult& Out)
+    {
+        using namespace MCP;
+        using namespace MCP::MCPAssetToolsInternal;
+
+        const FFixedString Source = In.Source.IsEmpty() ? FFixedString() : Paths::Normalize(FStringView(In.Source));
+        CClass* ImporterClass = Source.IsEmpty() ? ResolveImporterClass(FStringView(In.Importer)) : nullptr;
+        if (!Source.IsEmpty())
+        {
+            CImporter* ImporterCDO = CImporter::FindImporterForExtension(VFS::Extension(FStringView(*Source, Source.Len())));
+            ImporterClass = ImporterCDO != nullptr ? ImporterCDO->GetClass() : nullptr;
+        }
+        if (ImporterClass == nullptr)
+        {
+            return Lumina::Format("No importer reads '{}'.", In.Source.IsEmpty() ? In.Importer : In.Source);
+        }
+
+        FString Error;
+        ImportPipeline::FImportSetup Setup;
+        CImportPreset* Preset = nullptr;
+        if (!ParseSettings(In.Settings, Setup.Overrides, Error) || !ResolvePreset(In.Preset, Preset, Error))
+        {
+            return Error;
+        }
+        Setup.Preset = TStrongObjectPtr<CImportPreset>(Preset);
+
+        const FStringView FileName = Source.IsEmpty() ? FStringView("Source") : VFS::FileName(FStringView(*Source, Source.Len()), true);
+        const FImportRequest Request{ Source, Paths::Combine(FStringView(In.DestinationFolder), FileName), false };
+        CImporter* Importer = ImportPipeline::CreateImporter(ImporterClass, Request, Setup, Error);
+        if (Importer == nullptr)
+        {
+            return Error;
+        }
+
+        Out.Importer = ImporterClass->GetName().ToString();
+        Out.Settings = ImportPipeline::SaveSettings(Importer).ToString();
+        Out.Changed  = ImportPipeline::SettingsFromDefaults(Importer).ToString();
+        Out.Rules    = Importer->Provenance.Rules;
+        CImporter::DestroyImporter(Importer);
+
+        for (CImportPreset* Candidate : ImportPipeline::FindPresetsFor(ImporterClass))
+        {
+            Out.Presets.Emplace(*Candidate->GetPackage()->GetPackagePath());
+        }
+        for (CStruct* Type : GatherInstancableStructSubtypes(SImportProcessor::StaticStruct()))
+        {
+            FInstancedStruct Defaults;
+            Defaults.InitializeAs(Type);
+            FJsonValue Data = FJsonValue::MakeObject();
+            FJsonStructuredArchive::SaveStruct(Data, Type, Defaults.GetMutableMemory());
+            Out.Processors.Add(Lumina::Format(R"({{"StructType":"{}","Data":{}}})", StructIdentity(Type), Data.ToString()));
+        }
+        return {};
+    }
+
+    FString CAssetsToolset::SaveImportPreset(const SSaveImportPresetParams& In, SPathOpResult& Out)
+    {
+        using namespace MCP;
+        using namespace MCP::MCPAssetToolsInternal;
+
+        FString Error;
+        if (!IsWellFormedAssetPath(In.Path, Error))
+        {
+            return Error;
+        }
+        if (!MountRoots::IsInFolder(FStringView(In.Path), MountRoots::kContent))
+        {
+            return GAssetLocationHint;
+        }
+        CClass* ImporterClass = ResolveImporterClass(FStringView(In.Importer));
+        if (ImporterClass == nullptr)
+        {
+            return Lumina::Format("'{}' names no importer class or importable file extension.", In.Importer);
+        }
+
+        FJsonValue Settings;
+        if (!ParseSettings(In.Settings, Settings, Error))
+        {
+            return Error;
+        }
+        CImporter* Importer = CImporter::CreateImporterOfClass(ImporterClass);
+        if (Importer == nullptr)
+        {
+            return "No importer could be created.";
+        }
+        if (!ImportPipeline::ApplySettings(Importer, Settings, Error))
+        {
+            CImporter::DestroyImporter(Importer);
+            return Error;
+        }
+
+        const FAssetDataPtr Existing = FAssetRegistry::Get().GetAssetByPath(FStringView(In.Path));
+        CImportPreset* Preset = Existing != nullptr ? Cast<CImportPreset>(LoadObject<CObject>(Existing->AssetGUID)) : nullptr;
+        if (Existing != nullptr && Preset == nullptr)
+        {
+            CImporter::DestroyImporter(Importer);
+            return Lumina::Format("{} is already an asset that is not an import preset.", In.Path);
+        }
+
+        bool bSaved = false;
+        if (Preset != nullptr)
+        {
+            bSaved = ImportPipeline::SavePreset(Preset, Importer, Error);
+            if (bSaved)
+            {
+                FAssetRegistry::Get().AssetSaved(Preset);
+                AssetEvents::BroadcastAssetDataChanged(Preset);
+            }
+        }
+        else
+        {
+            size_t Created = 0;
+            const FStringView Folder = VFS::Parent(FStringView(In.Path), true);
+            TStrongObjectPtr<CImportPreset> NewPreset = CreateAssetFolderChain(Folder, Created, Error) ? ImportPipeline::CreatePreset(Importer, FStringView(In.Path), Error) : TStrongObjectPtr<CImportPreset>();
+            Preset = NewPreset.Get();
+            bSaved = Preset != nullptr;
+        }
+        CImporter::DestroyImporter(Importer);
+        if (!bSaved)
+        {
+            return Error;
+        }
+        Out.Path = FString(*Preset->GetPackage()->GetPackagePath());
+        return {};
+    }
+
+    FString CAssetsToolset::ImportRules(SImportRulesResult& Out)
+    {
+        for (const SImportRule& Rule : GetDefault<CImportSettings>()->Rules)
+        {
+            SImportRuleEntry& Entry = Out.Rules.EmplaceGetRef();
+            Entry.Name               = Rule.Name;
+            Entry.bEnabled           = Rule.bEnabled;
+            Entry.SourcePattern      = Rule.SourcePattern;
+            Entry.DestinationPattern = Rule.DestinationPattern;
+            Entry.Preset             = Rule.Preset.GetPath();
+        }
+        return {};
+    }
+
+    FString CAssetsToolset::SetImportRules(const SSetImportRulesParams& In, SImportRulesResult& Out)
+    {
+        using namespace MCP::MCPAssetToolsInternal;
+
+        TVector<SImportRule> Rules;
+        for (const SImportRuleEntry& Entry : In.Rules)
+        {
+            CImportPreset* Preset = nullptr;
+            FString Error;
+            if (!ResolvePreset(Entry.Preset, Preset, Error) || Preset == nullptr)
+            {
+                return Lumina::Format("Rule '{}': {}", Entry.Name, Error.IsEmpty() ? FString("it names no preset.") : Error);
+            }
+            SImportRule& Rule = Rules.EmplaceGetRef();
+            Rule.Name               = Entry.Name;
+            Rule.bEnabled           = Entry.bEnabled;
+            Rule.SourcePattern      = Entry.SourcePattern;
+            Rule.DestinationPattern = Entry.DestinationPattern;
+            Rule.Preset             = Preset;
+        }
+
+        GetMutableDefault<CImportSettings>()->Rules = Lumina::Move(Rules);
+        Global::GConfig->SaveSettings(CImportSettings::StaticClass());
+        return ImportRules(Out);
     }
 
     FString CAssetsToolset::ListClasses(const SListAssetClassesParams& In, SListAssetClassesResult& Out)
@@ -598,7 +911,7 @@ namespace Lumina
             }
         };
 
-        for (CFactory* Factory : CFactoryRegistry::Get().GetFactories())
+        for (CFactory* Factory : CFactory::GetFactories())
         {
             CClass* Class = Factory != nullptr ? Factory->GetAssetClass() : nullptr;
             if (Class == nullptr)
@@ -608,13 +921,13 @@ namespace Lumina
             List(Class, Factory);
 
             // A factory for a base such as CDataAsset also makes every subclass, script ones included.
-            for (TObjectIterator<CClass> It; It; ++It)
+            Class->ForEachSubclass([&](CClass* Subclass)
             {
-                if (*It != Class && (*It)->IsChildOf(Class) && CFactoryRegistry::Get().FindFactory(*It) == Factory)
+                if (CFactory::FindFactory(Subclass) == Factory)
                 {
-                    List(*It, Factory);
+                    List(Subclass, Factory);
                 }
-            }
+            });
         }
 
         return {};
@@ -631,7 +944,7 @@ namespace Lumina
             return Error + " Call assets.list_classes.";
         }
 
-        CFactory* Factory = CFactoryRegistry::Get().FindFactory(Class);
+        CFactory* Factory = CFactory::FindFactory(Class);
         if (Factory == nullptr)
         {
             return Lumina::Format(
@@ -732,7 +1045,20 @@ namespace Lumina
         const TOptional<FGuid> Guid = Agent::ParseAssetGuid(FStringView(In.Asset));
         if (!Guid.IsSet())
         {
-            return Lumina::Format("'{}' is neither a GUID nor an asset path.", In.Asset);
+            // A file the registry refused has no GUID and nothing can reference it, so it goes by its path alone.
+            FFixedString File(In.Asset);
+            if (!VFS::HasExtension(File, ".lasset"))
+            {
+                File.Append(".lasset");
+            }
+            if (!In.Asset.StartsWith("/") || !VFS::Exists(File) || VFS::IsDirectory(File))
+            {
+                return Lumina::Format("'{}' is neither a GUID nor an asset path.", In.Asset);
+            }
+            const AssetOps::FDeleteAssetResult Deleted = AssetOps::DeleteAsset(FStringView(File), SessionOps::GetToolContext());
+            Out.Path     = FString(*File);
+            Out.bDeleted = Deleted.bDeleted;
+            return Deleted.Error;
         }
 
         // The registry knows the path without loading, which a file about to go should not need.

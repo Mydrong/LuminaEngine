@@ -5,12 +5,18 @@
 #include "Core/Object/Object.h"
 #include "Core/Object/ObjectHandleTyped.h"
 #include "Core/Object/ObjectMacros.h"
+#include "Core/Json/Json.h"
+#include "Core/Object/InstancedStruct.h"
+#include "Assets/Asset.h"
+#include "Tools/Import/ImportProcessor.h"
 #include "Importer.generated.h"
 
 namespace Lumina
 {
     class CStruct;
     class FScopedSlowTask;
+    struct SImportRecord;
+    class CAsset;
 
     struct FImportRequest
     {
@@ -40,6 +46,20 @@ namespace Lumina
         EDITOR_API void Finish(const FImportRequest& Request);
     };
 
+    // Where an importer's settings came from, which each asset it can reimport records.
+    struct FImportProvenance
+    {
+        // The settings the rules produced, before the preset.
+        FJsonValue       Ruled;
+        // The settings rules and the preset produced, before anything was set by hand.
+        FJsonValue       Base;
+        // The settings as the import was committed, before any processor ran.
+        FJsonValue       Confirmed;
+        FString          Preset;
+        TVector<FString> Rules;
+        uint64           SourceHash = 0;
+    };
+
     /**
      * One source-format importer. The instance IS the import: its reflected properties are the settings the
      * editor edits through FPropertyTable, and its members hold whatever intermediate state the source parse
@@ -52,7 +72,16 @@ namespace Lumina
         GENERATED_BODY()
     public:
 
-        void PostCreateCDO() override;
+        // The default object of every importer class, which is what the lookups below search.
+        static TVector<CImporter*> GetImporters();
+
+        // The highest-priority importer claiming Ext, or null.
+        static CImporter* FindImporterForExtension(FStringView Ext);
+
+        static CImporter* FindReimporter(const CStruct* AssetClass);
+
+        static CImporter* CreateImporterOfClass(CClass* ImporterClass);
+        static void DestroyImporter(CImporter* Importer);
 
         /** Each including the leading dot. */
         virtual void GetSupportedExtensions(TVector<FStringView>& OutExtensions) const { }
@@ -73,8 +102,8 @@ namespace Lumina
         /** Main-thread pass over the parse result, for work the worker deliberately skipped (thumbnails). */
         virtual void PrepareSettingsPreview() { }
 
-        /** Processing + asset creation + serialization. Runs on a worker. */
-        virtual void BuildAssets(const FImportRequest& Request, FImportResult& OutResult, FScopedSlowTask* Progress) { }
+        // Commits the settings, runs the processors' first step, then BuildAssets.
+        void Build(const FImportRequest& Request, FImportResult& OutResult, FScopedSlowTask* Progress);
 
         /** Drawn under the reflected property table in the import dialogue. */
         virtual void DrawSourcePreview() { }
@@ -85,32 +114,33 @@ namespace Lumina
         //~ Reimport replaces the data of an existing asset in place, so every reference to it survives.
 
         virtual bool CanReimport(const CStruct* AssetClass) const { return false; }
-        virtual bool ReimportAsset(CObject* Asset, const FImportRequest& Request, FScopedSlowTask* Progress) { return false; }
         virtual FString GetReimportSourcePath(const CObject* Asset) const { return FString(); }
-    };
 
-    REFLECT()
-    class EDITOR_API CImporterRegistry : public CObject
-    {
-        GENERATED_BODY()
-    public:
+        // ReimportAsset bracketed like Build, then the asset's record rewritten; the caller saves the asset.
+        bool Reimport(CObject* Asset, const FImportRequest& Request, FScopedSlowTask* Progress);
 
-        static CImporterRegistry& Get();
+        void RunPostParseMesh(const FImportRequest& Request, Import::Mesh::FMeshImportData& Data);
 
-        void RegisterImporter(CImporter* Importer);
+        // Runs the processors' last step on Asset and writes its import record, so call it just before the asset is saved.
+        void PrepareImportedAsset(CObject* Asset, const FImportRequest& Request);
 
-        const TVector<CImporter*>& GetImporters() const { return Importers; }
+        NODISCARD SImportRecord MakeImportRecord(const FImportRequest& Request);
 
-        /** The highest-priority importer CDO claiming Ext, or null. */
-        CImporter* FindImporterForExtension(FStringView Ext) const;
+        // Run in order at each stage of the import, and kept with the other settings in presets, rules and records.
+        PROPERTY(Editable, Category = "Processors")
+        TVector<TInstancedStruct<SImportProcessor>> Processors;
 
-        CImporter* FindReimporter(const CStruct* AssetClass) const;
+        FImportProvenance Provenance;
 
-        static CImporter* CreateImporterOfClass(CClass* ImporterClass);
-        static void DestroyImporter(CImporter* Importer);
+    protected:
+
+        /** Processing + asset creation + serialization. Runs on a worker. */
+        virtual void BuildAssets(const FImportRequest& Request, FImportResult& OutResult, FScopedSlowTask* Progress) { }
+
+        virtual bool ReimportAsset(CObject* Asset, const FImportRequest& Request, FScopedSlowTask* Progress) { return false; }
 
     private:
 
-        TVector<CImporter*> Importers;
+        void BeginBuild(const FImportRequest& Request);
     };
 }

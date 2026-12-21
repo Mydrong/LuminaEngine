@@ -742,7 +742,7 @@ namespace Lumina
         }
 
         // Held strongly, since the export table only watches it and a compile job releasing its ref would free it.
-        const TStrongObjectPtr<CParticleSystem> System(CFactoryRegistry::Get().FindFactory(CParticleSystem::StaticClass())->TryCreateNew<CParticleSystem>(FStringView(*Path, Path.Len())));
+        const TStrongObjectPtr<CParticleSystem> System(CFactory::FindFactory(CParticleSystem::StaticClass())->TryCreateNew<CParticleSystem>(FStringView(*Path, Path.Len())));
         if (!System || System->Emitters.IsEmpty())
         {
             if (System)
@@ -980,8 +980,8 @@ namespace Lumina
             return "Both nodes have to be in this graph.";
         }
 
-        CEdNodeGraphPin* Output = NodeGraphOps::FindPin(From, FStringView(In.FromPin), ENodePinDirection::Output);
-        CEdNodeGraphPin* Input  = NodeGraphOps::FindPin(To, FStringView(In.ToPin), ENodePinDirection::Input);
+        FEdNodeGraphPin* Output = NodeGraphOps::FindPin(From, FStringView(In.FromPin), ENodePinDirection::Output);
+        FEdNodeGraphPin* Input  = NodeGraphOps::FindPin(To, FStringView(In.ToPin), ENodePinDirection::Input);
         if (Output == nullptr)
         {
             return Lumina::Format("No output '{}'. It has {}.", In.FromPin, NodeGraphOps::DescribePinNames(From, ENodePinDirection::Output));

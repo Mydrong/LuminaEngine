@@ -25,7 +25,7 @@ namespace Lumina
 
     bool FPinPreviewMaterial::Launch(CMaterialNodeGraph* Graph, uint32 InPinID)
     {
-        CMaterialOutput* Pin = Cast<CMaterialOutput>(Graph->FindPinByGUID(InPinID));
+        FMaterialOutput* Pin = PinCast<FMaterialOutput>(Graph->FindPinByGUID(InPinID));
         if (Pin == nullptr || Job != nullptr)
         {
             return false;
@@ -201,7 +201,7 @@ namespace Lumina
 
             --Preview->CapturesLeft;
             Preview->NextCaptureTime = Now + kRecaptureSeconds * (double)(kCapturesPerCompile - Preview->CapturesLeft);
-            if (CThumbnailManager::Get().StageThumbnail(*Scene, Preview->Material.GetMaterial()) && Scene->BeginCapture())
+            if (FThumbnailManager::Get().StageThumbnail(*Scene, Preview->Material.GetMaterial()) && Scene->BeginCapture())
             {
                 CapturingNode = NodeID;
             }
@@ -229,7 +229,7 @@ namespace Lumina
         {
             RHI::Textures::Release((*Found)->Texture);
         }
-        (*Found)->Texture = CThumbnailManager::CreateThumbnailTexture(Captured, "MaterialNodePreview");
+        (*Found)->Texture = FThumbnailManager::CreateThumbnailTexture(Captured, "MaterialNodePreview");
     }
 
     bool FMaterialNodePreviews::GetTexture(int64 NodeID, ImTextureRef& OutTexture, const char*& OutStatus) const

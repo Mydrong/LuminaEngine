@@ -147,6 +147,8 @@
 #include "Tools/AssetEditors/CurveEditor/CurveAssetEditorTool.h"
 #include "Assets/AssetTypes/Material/MaterialParameterCollection.h"
 #include "Tools/AssetEditors/DataAsset/DataAssetEditorTool.h"
+#include "Tools/AssetEditors/ImportPreset/ImportPresetEditorTool.h"
+#include "Tools/Import/ImportPreset.h"
 #include "Assets/AssetTypes/DataTable/DataTable.h"
 #include "Tools/AssetEditors/DataTable/DataTableEditorTool.h"
 #include "Thumbnails/AssetTilePainters.h"
@@ -571,8 +573,8 @@ namespace Lumina
         // Plugin DLLs link their own ImGui, so the module manager syncs every plugin that opted in.
         FModuleManager::Get().NotifyImGuiReady(Context, PlotContext);
 
-        // Init ThumbnailManager before world load so engine primitive meshes are in the transient package before deserialization.
-        (void)CThumbnailManager::Get();
+        // Built before the first world loads, so its package hooks see every package from the start.
+        (void)FThumbnailManager::Get();
 
         FConsoleRegistry::Get().RegisterCommand(FConsoleCommand("Impostor.BakeFoliage",
             "Bakes an impostor for every mesh the open world's forests and painted foliage scatter, leaving their packages dirty.", &BakeFoliageImpostorsCommand));
@@ -1797,6 +1799,7 @@ namespace Lumina
         Registry.RegisterAssetEditor<CMaterialFunction,   FMaterialFunctionEditorTool>(Owner);
         Registry.RegisterAssetEditor<CAnimationGraph,     FAnimationGraphEditorTool>(Owner);
         Registry.RegisterAssetEditor<CDataAsset,          FDataAssetEditorTool>(Owner);
+        Registry.RegisterAssetEditor<CImportPreset,       FImportPresetEditorTool>(Owner);
         Registry.RegisterAssetEditor<CMaterialParameterCollection, FDataAssetEditorTool>(Owner);
         Registry.RegisterAssetEditor<CDataTable,          FDataTableEditorTool>(Owner);
         Registry.RegisterAssetEditor<CPhysicsMaterial,    FPhysicsMaterialEditorTool>(Owner);
@@ -3696,7 +3699,7 @@ namespace Lumina
                         // A miss starts the async resolve and draws the generic icon, same as the content browser tiles.
                         ImTextureRef Thumbnail = ImGuiX::ToImTextureRef(GenericAssetIcon);
                         FPackageThumbnail* Ready = Entry.OpenAs == EOpenAs::Package
-                            ? CThumbnailManager::Get().GetThumbnailForPackage(Entry.PathName) : nullptr;
+                            ? FThumbnailManager::Get().GetThumbnailForPackage(Entry.PathName) : nullptr;
                         if (Ready != nullptr)
                         {
                             Thumbnail = ImGuiX::ToImTextureRef(Ready->LoadedImage);

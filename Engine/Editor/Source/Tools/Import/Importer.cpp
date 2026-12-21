@@ -6,6 +6,7 @@
 #include "Core/Object/Class.h"
 #include "Core/Object/ObjectCore.h"
 #include "FileSystem/FileSystem.h"
+#include "ImportPipeline.h"
 
 namespace Lumina
 {
@@ -29,15 +30,6 @@ namespace Lumina
         UnsavedPackages.Reset();
     }
 
-    namespace
-    {
-        CImporterRegistry* GImporterRegistry = nullptr;
-    }
-
-    void CImporter::PostCreateCDO()
-    {
-        CImporterRegistry::Get().RegisterImporter(this);
-    }
 
     bool CImporter::SupportsExtension(FStringView Ext) const
     {
@@ -50,31 +42,98 @@ namespace Lumina
         });
     }
 
-    CImporterRegistry& CImporterRegistry::Get()
+    namespace
     {
-        static FOnceFlag Flag;
-        CallOnce(Flag, []()
+        // A copy, since a step may rewrite the list it is read from.
+        template<typename TFunc>
+        void ForEachProcessor(const TVector<TInstancedStruct<SImportProcessor>>& Processors, TFunc&& Func)
         {
-            GImporterRegistry = NewRootedObject<CImporterRegistry>();
-        });
-
-        return *GImporterRegistry;
+            const TVector<TInstancedStruct<SImportProcessor>> Steps = Processors;
+            for (const TInstancedStruct<SImportProcessor>& Step : Steps)
+            {
+                if (const SImportProcessor* Processor = Step.Get())
+                {
+                    Func(*Processor);
+                }
+            }
+        }
     }
 
-    void CImporterRegistry::RegisterImporter(CImporter* Importer)
+    void CImporter::BeginBuild(const FImportRequest& Request)
     {
-        // The base CDO claims nothing, so keeping it out lets every lookup skip a concreteness test.
-        if (Importer == nullptr || Importer->GetClass() == CImporter::StaticClass())
+        Provenance.Confirmed    = ImportPipeline::SaveSettings(this);
+        Provenance.SourceHash   = ImportPipeline::HashSourceFile(FStringView(*Request.SourcePath, Request.SourcePath.Len()));
+
+        FImportContext Context{ *this, Request };
+        ForEachProcessor(Processors, [&](const SImportProcessor& Processor) { Processor.PreImport(Context); });
+    }
+
+    void CImporter::Build(const FImportRequest& Request, FImportResult& OutResult, FScopedSlowTask* Progress)
+    {
+        BeginBuild(Request);
+        BuildAssets(Request, OutResult, Progress);
+    }
+
+    bool CImporter::Reimport(CObject* Asset, const FImportRequest& Request, FScopedSlowTask* Progress)
+    {
+        BeginBuild(Request);
+        if (!ReimportAsset(Asset, Request, Progress))
+        {
+            return false;
+        }
+        PrepareImportedAsset(Asset, Request);
+        return true;
+    }
+
+    void CImporter::RunPostParseMesh(const FImportRequest& Request, Import::Mesh::FMeshImportData& Data)
+    {
+        FImportContext Context{ *this, Request };
+        ForEachProcessor(Processors, [&](const SImportProcessor& Processor) { Processor.PostParseMesh(Context, Data); });
+    }
+
+    void CImporter::PrepareImportedAsset(CObject* Asset, const FImportRequest& Request)
+    {
+        if (Asset == nullptr)
         {
             return;
         }
-        Importers.Add(Importer);
+        FImportContext Context{ *this, Request };
+        ForEachProcessor(Processors, [&](const SImportProcessor& Processor) { Processor.PostImport(Context, Asset); });
+        if (CAsset* Imported = Cast<CAsset>(Asset); Imported != nullptr && CanReimport(Asset->GetClass()))
+        {
+            Imported->SetImportRecord(MakeImportRecord(Request));
+        }
     }
 
-    CImporter* CImporterRegistry::FindImporterForExtension(FStringView Ext) const
+    SImportRecord CImporter::MakeImportRecord(const FImportRequest& Request)
+    {
+        const FJsonValue Current = ImportPipeline::SaveSettings(this);
+        const FJsonValue& Confirmed = Provenance.Confirmed.IsNull() ? Current : Provenance.Confirmed;
+        const FJsonValue& Base = Provenance.Base.IsNull() ? Confirmed : Provenance.Base;
+        const FJsonValue Defaults = ImportPipeline::SaveSettings(GetClass()->GetDefaultObject<CImporter>());
+
+        SImportRecord Record;
+        Record.Importer    = GetClass()->GetName();
+        Record.Preset      = Provenance.Preset;
+        Record.Rules       = Provenance.Rules;
+        Record.Overrides   = FJsonValue::MakeMergePatch(Base, Confirmed).ToString();
+        Record.Settings    = FJsonValue::MakeMergePatch(Defaults, Current).ToString();
+        Record.SourceHash  = Provenance.SourceHash;
+        Record.Fingerprint = ImportPipeline::ComputeFingerprint(this, FJsonValue::MakeMergePatch(Defaults, Confirmed).ToString());
+        return Record;
+    }
+
+    TVector<CImporter*> CImporter::GetImporters()
+    {
+        TVector<CImporter*> Importers;
+        ForEachSubclassDefault<CImporter>([&Importers](CImporter& Importer) { Importers.Add(&Importer); });
+        return Importers;
+    }
+
+    CImporter* CImporter::FindImporterForExtension(FStringView Ext)
     {
         CImporter* Best = nullptr;
-        for (CImporter* Importer : Importers)
+        for (CImporter* Importer : GetImporters())
         {
             if (!Importer->SupportsExtension(Ext))
             {
@@ -88,7 +147,7 @@ namespace Lumina
         return Best;
     }
 
-    CImporter* CImporterRegistry::FindReimporter(const CStruct* AssetClass) const
+    CImporter* CImporter::FindReimporter(const CStruct* AssetClass)
     {
         if (AssetClass == nullptr)
         {
@@ -96,7 +155,7 @@ namespace Lumina
         }
 
         CImporter* Best = nullptr;
-        for (CImporter* Importer : Importers)
+        for (CImporter* Importer : GetImporters())
         {
             if (!Importer->CanReimport(AssetClass))
             {
@@ -110,7 +169,7 @@ namespace Lumina
         return Best;
     }
 
-    CImporter* CImporterRegistry::CreateImporterOfClass(CClass* ImporterClass)
+    CImporter* CImporter::CreateImporterOfClass(CClass* ImporterClass)
     {
         if (ImporterClass == nullptr)
         {
@@ -123,17 +182,11 @@ namespace Lumina
             return nullptr;
         }
 
-        // Seeded from the CDO so settings the user chose last time carry into the next import.
-        if (CImporter* CDO = ImporterClass->GetDefaultObject<CImporter>())
-        {
-            CDO->CopyPropertiesTo(Instance.Get());
-        }
-
         Instance->AddToRoot();
         return Instance.Get();
     }
 
-    void CImporterRegistry::DestroyImporter(CImporter* Importer)
+    void CImporter::DestroyImporter(CImporter* Importer)
     {
         if (Importer == nullptr)
         {
