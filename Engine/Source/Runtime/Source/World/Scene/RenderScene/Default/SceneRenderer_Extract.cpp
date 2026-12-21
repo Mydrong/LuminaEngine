@@ -148,7 +148,16 @@ namespace Lumina
 
         for (FFrameData::FCaptureViewData& Capture : Frame.Views.CaptureViews)
         {
-            AimGlobalsAtView(Capture.SceneGlobalData, Frame.SceneGlobalData, Frame.Origin.ToRender(Capture.ViewVolume), SceneViews[Capture.SceneViewIndex].Size);
+            FSceneView& View = SceneViews[Capture.SceneViewIndex];
+            const FViewVolume RenderView = Frame.Origin.ToRender(Capture.ViewVolume);
+            AimGlobalsAtView(Capture.SceneGlobalData, Frame.SceneGlobalData, RenderView, View.Size);
+
+            // Reprojects through this view's own last camera, while a pooled view served other captures in between.
+            const FMatrix4 ViewProjection = RenderView.GetProjectionMatrix() * RenderView.GetViewMatrix();
+            Capture.bHasLastDepth = View.bPrevViewProjectionValid && !View.bCapturePool;
+            Capture.SceneGlobalData.CameraData.PrevViewProjection = Capture.bHasLastDepth ? View.PrevViewProjection : ViewProjection;
+            View.PrevViewProjection       = ViewProjection;
+            View.bPrevViewProjectionValid = true;
         }
 
         if (Frame.ReflectionProbes.BakingProbe >= 0)
@@ -164,6 +173,7 @@ namespace Lumina
         Frame.Lighting.AtlasTiles = ShadowAtlas.GetAllocatedTiles();
 
         DebugDraw.Snapshot(Frame.SceneGlobalData.DeltaTime, Frame.Primitives.DebugDraw);
+        EditorDebugDraw.Snapshot(Frame.SceneGlobalData.DeltaTime, Frame.Primitives.EditorDebugDraw);
         ExtractDebugText(Frame);
 
         // After every task, since it also expires escaped pointers; sound because no world simulates while extract runs, so no write lands between the epoch reads and here.
@@ -965,6 +975,7 @@ namespace Lumina
         FFrameData& Frame = *ExtractFrame;
 
         Frame.Primitives.DebugDraw.Reset();
+        Frame.Primitives.EditorDebugDraw.Reset();
         Frame.Views.CullViews.Reset();
         Frame.Views.CaptureViews.Reset();
         Frame.Views.CaptureLODViews.Reset();

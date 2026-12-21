@@ -194,6 +194,12 @@ namespace Lumina::MCP
             }
 
             FString SessionError;
+            if (Action == EEditorPlayAction::AddPlayer)
+            {
+                const bool bAdded = SessionOps::AddPlayer(SessionError);
+                FillEditorPlayState(Out);
+                return bAdded ? FString() : SessionError;
+            }
             if (Action == EEditorPlayAction::Stop)
             {
                 SessionOps::StopPlay(SessionError);
@@ -787,7 +793,9 @@ namespace Lumina::MCP
                 }
             }
 
-            const FConsoleLineResult Result = FConsoleRegistry::Get().ExecuteLine(Line, false);
+            // The world in front, the play world while playing, as the console over the viewport would run it.
+            FString NoWorld;
+            const FConsoleLineResult Result = FConsoleRegistry::Get().ExecuteLine(Line, false, SessionOps::GetSceneWorld(NoWorld));
             switch (Result.Kind)
             {
             case EConsoleLineResult::RanCommand:

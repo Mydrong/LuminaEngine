@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #define USE_IMGUI_API
 #include <imgui.h>
@@ -11,8 +11,11 @@
 #include "Core/Object/Class.h"
 #include "Events/MouseCodes.h"
 #include "Input/InputMode.h"
+#include "Input/InputViewport.h"
 #include "Memory/Memory.h"
 #include "Physics/Ray/RayCast.h"
+#include "Renderer/ViewVolume.h"
+#include "Settings/EditorSettings.h"
 #include "Tools/UI/ImGui/Widgets/TreeListView.h"
 #include "UI/Properties/PropertyTable.h"
 #include "UI/Widgets/CategorizedPicker.h"
@@ -26,6 +29,7 @@ namespace Lumina
 {
     class CPrefab;
     class CStaticMesh;
+    class IRenderScene;
 
     DECLARE_MULTICAST_DELEGATE(FOnGamePreview);
 
@@ -68,6 +72,9 @@ namespace Lumina
         void EndGizmoDrag() override;
         void DrawViewportToolbarPlayControls(float ButtonSize) override;
         void DrawViewportToolbarModeSelector(float ButtonSize) override;
+        SViewportLayoutSettings* GetViewportLayout() override;
+        void OnViewportLayoutEdited() override;
+        void DrawViewportPane(const FUpdateContext& UpdateContext, int32 Index) override;
 
         // The ejected flycam is the editor's camera, so it gets the grid, view gizmo and F-to-focus back.
         NODISCARD bool HasEditorCameraControl() const override { return FEditorTool::HasEditorCameraControl() || (bEjectedFromPlay && HasWorld()); }
@@ -96,6 +103,7 @@ namespace Lumina
 
         // Hides the grid, billboards, AABBs and gizmos so the viewport shows what a runtime camera would.
         void ToggleGameViewMode();
+        void SetGameViewMode(bool bEnabled);
 
         // Swaps in a transient world holding the shadow range demo, discarding whatever world was open.
         void OpenShadowRangeDemo();
@@ -122,6 +130,15 @@ namespace Lumina
 
         FOnGamePreview& GetOnPreviewStartRequestedDelegate() { return OnGamePreviewStartRequested; }
         FOnGamePreview& GetOnPreviewStopRequestedDelegate() { return OnGamePreviewStopRequested; }
+        FOnGamePreview& GetOnAddPlayerRequestedDelegate() { return OnAddPlayerRequested; }
+
+        static constexpr int32 MaxPlayers = 4;
+
+        // Another client can join only a networked play session, since a standalone one has no server to join.
+        NODISCARD bool CanAddPlayer() const { return bGamePreviewRunning && PlaySettings.NetMode != ENetMode::Standalone; }
+
+        // Starts one more client on the next update, in its own window.
+        void RequestAddPlayer() { bAddPlayerRequested = CanAddPlayer(); }
 
         NODISCARD int32 GetPIEPlayerCount() const { return PlaySettings.NumPlayers; }
         NODISCARD CWorld* GetPIESourceWorld() const { return ProxyWorld.Get(); }
@@ -146,6 +163,7 @@ namespace Lumina
 
         void DrawSimulationControls(float ButtonSize);
         void DrawPauseResumeButton(const ImVec2& ButtonSize);
+        void DrawAddPlayerButton(const ImVec2& ButtonSize);
         void DrawEjectButton(const ImVec2& ButtonSize);
 
         // Shift and a left drag while simulating springs the grabbed body toward the cursor, as the physics asset editor does.
@@ -216,7 +234,69 @@ namespace Lumina
         void DrawSystemsPanel(bool bFocused);
         void DrawSelectedSystemDetails(const CWorld::FSystemInfo& Info, const TVector<FSystemScheduleEntry>& Schedule);
 
+        void OnPlayEditBegin(const TVector<ECS::FEntity>& Entities, CStruct* ComponentType) override;
+        void OnPlayEditEnd() override;
+
     private:
+
+        // One camera looking at the world, the main viewport or an extra pane, that the selection gizmo draws into.
+        struct FGizmoView
+        {
+            FViewVolume Volume;
+            ImVec2      Origin = ImVec2(0.0f, 0.0f);
+            ImVec2      Size = ImVec2(1.0f, 1.0f);
+            int32       Id = 0;
+            bool        bInputBlocked = false;
+        };
+
+        static constexpr int32 MainGizmoView = 0;
+
+        // An extra pane's camera and the renderer view it draws into, kept in step with the layout's pane list.
+        struct FViewportPaneState
+        {
+            TUniquePtr<FInputViewport>  Input;
+            TWeakObjectPtr<CWorld>      CaptureWorld;
+            const IRenderScene*         CaptureRenderer = nullptr;
+            int32                       CaptureHandle = -1;
+            FUIntVector2                CaptureSize = FUIntVector2(0u);
+            // The size the pane last asked for and when it changed, so a drag reallocates once it ends.
+            FUIntVector2                WantedSize = FUIntVector2(0u);
+            double                      WantedSinceSeconds = 0.0;
+            FVector3                    Position = FVector3(0.0f);
+            float                       Yaw = 0.0f;
+            float                       Pitch = 0.0f;
+            float                       Speed = 10.0f;
+            float                       OrthoWidth = 40.0f;
+            ImVec2                      PressPosition = ImVec2(0.0f, 0.0f);
+            ImVec2                      HeaderMax = ImVec2(0.0f, 0.0f);
+            ImVec2                      RightPressPosition = ImVec2(0.0f, 0.0f);
+            float                       LookTravel = 0.0f;
+            bool                        bContextMenuPending = false;
+            bool                        bPlaced = false;
+            bool                        bLooking = false;
+            bool                        bPanning = false;
+            bool                        bClickArmed = false;
+            int32                       DrawnFrame = 0;
+        };
+
+        // True while the gizmo is hovered or dragged in this view, so a click there is not a pick.
+        bool DrawSelectionGizmo(const FGizmoView& View, ECS::FEntity PivotEntity, bool bAltGrabsGizmo);
+
+        void DrawViewportLayoutButton(float ButtonSize);
+        void SyncViewportPanes(int32 NumPanes);
+        // Opened by name inside whichever view asked, since a popup belongs to the window it opens in.
+        void DrawEntityContextMenu();
+        void ReleaseViewportPane(FViewportPaneState& Pane);
+        void ReleaseViewportPaneCapture(FViewportPaneState& Pane);
+        void TickViewportPanes();
+        NODISCARD static IRenderScene* GetViewportPaneRenderer(const FViewportPaneState& Pane);
+        void PlaceViewportPaneCamera(FViewportPaneState& Pane);
+        void TickViewportPaneCamera(FViewportPaneState& Pane, EViewportPaneKind Kind, bool bHovered, const ImVec2& Size);
+        bool BuildViewportPaneView(const FViewportPaneState& Pane, EViewportPaneKind Kind, float Aspect, FViewVolume& OutView) const;
+        ECS::FEntity PickInViewportPane(const FViewportPaneState& Pane, const ImVec2& Local, const ImVec2& Size) const;
+        void DrawViewportPaneSelection(const FViewVolume& View, const ImVec2& Origin, const ImVec2& Size) const;
+        // Returns the header's lower right corner, inside which a click belongs to its widgets.
+        ImVec2 DrawViewportPaneHeader(int32 Index, SViewportLayoutSettings& Layout, bool bPlaying);
 
         enum class ETransformDialogOrder : uint8 { Pre, Post };
 
@@ -271,7 +351,6 @@ namespace Lumina
         bool AllowCameraPreview() const override { return !bGameViewMode; }
         void PersistCameraPreviewScale() override;
 
-        static constexpr int32                  MaxPlayers = 4;
         static constexpr int32                  NumCameraBookmarks = 9;
 
         TStrongObjectPtr<CWorld>                ProxyWorld;
@@ -288,6 +367,7 @@ namespace Lumina
         FPlayInEditorSettings                   PlaySettings;
         FOnGamePreview                          OnGamePreviewStartRequested;
         FOnGamePreview                          OnGamePreviewStopRequested;
+        FOnGamePreview                          OnAddPlayerRequested;
         FDelegateHandle                         WorldTraveledHandle;
         FDelegateHandle                         GameQuitHandle;
         bool                                    bGameQuitRequested = false;
@@ -296,6 +376,7 @@ namespace Lumina
 
         // Set by Shift+Escape or the Escape action and consumed at the end of Update, since stopping tears the play world down mid-dispatch otherwise.
         bool                                    bStopPlayRequested = false;
+        bool                                    bAddPlayerRequested = false;
 
         // An eject spawns a free-fly editor camera into the running play world, which possess reverses.
         bool                                    bEjectedFromPlay = false;
@@ -336,6 +417,15 @@ namespace Lumina
         // How far a Shift drag has carried the camera, taken back off the gizmo's target.
         FVector3                                GizmoFollowOffset = FVector3(0.0f);
 
+        // The view whose gizmo drag is open, so another view's gizmo never ends it.
+        int32                                   GizmoDragView = -1;
+
+        TVector<FViewportPaneState>             ViewportPanes;
+
+        // What the open play-time edit touched, copied into the editor's level when it ends if that is enabled.
+        TVector<ECS::FEntity>                   PlayEditEntities;
+        CStruct*                                PlayEditType = nullptr;
+
         FTransform                              CopiedTransform;
         bool                                    bHasCopiedTransform = false;
         FTransform                              CameraBookmarks[NumCameraBookmarks];
@@ -343,8 +433,6 @@ namespace Lumina
 
         bool                                    bDrawEntityDebugInfo = false;
         bool                                    bGameViewMode = false;
-        bool                                    bSavedWorldGridEnabled = true;
-        bool                                    bSavedShowComponentVisualizers = true;
 
         bool                                    bVertexSnapAnchorValid = false;
         bool                                    bVertexSnapApplied = false;

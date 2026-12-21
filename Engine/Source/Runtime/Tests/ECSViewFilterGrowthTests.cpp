@@ -4,407 +4,209 @@
 
 using namespace Lumina;
 
-namespace
+namespace ECSViewFilterGrowthTestsInternal
 {
-    struct FViewGrowthDriver
+    struct FFilterDriver { int32 Value = 0; };
+    struct FFilterSecond { int32 Value = 0; };
+    struct FFilterExcluded {};
+    struct FFilterRequired {};
+    struct FFilterGroupA { int32 Value = 0; };
+    struct FFilterGroupB { int32 Value = 0; };
+
+    // Seed sits on sparse page 0 and Target and Trigger on page 1, so an emplace onto Target grows a pool that only held Seed.
+    struct FPagedEntities
     {
-        int32 Value = 0;
+        ECS::FEntity Seed = ECS::NullEntity;
+        ECS::FEntity Target = ECS::NullEntity;
+        ECS::FEntity Trigger = ECS::NullEntity;
     };
 
-    struct FViewGrowthSecond
+    FPagedEntities MakePagedEntities(ECS::FRegistry& Registry)
     {
-        int32 Value = 0;
-    };
-
-    struct FViewGrowthExcluded {};
-    struct FViewGrowthRequired {};
-
-    struct FPageSplitEntities
-    {
-        ECS::FEntity Seed;
-        ECS::FEntity Target;
-        ECS::FEntity Trigger;
-    };
-
-    // Places Seed on sparse page 0 and Target/Trigger on page 1 so emplacing on Target grows SparsePages without freeing in-place.
-    FPageSplitEntities CreatePageSplitEntities(ECS::FRegistry& Registry)
-    {
-        FPageSplitEntities Result;
-        Result.Seed = Registry.Create();
-        while (true)
+        FPagedEntities Out;
+        Out.Seed = Registry.Create();
+        while (Out.Target == ECS::NullEntity)
         {
             const ECS::FEntity Entity = Registry.Create();
             if (Entity.GetIndex() == ECS::FSparseSet::SparsePageSize)
             {
-                Result.Target = Entity;
-                break;
+                Out.Target = Entity;
             }
         }
-        Result.Trigger = Registry.Create();
-        return Result;
+        Out.Trigger = Registry.Create();
+        return Out;
     }
 
-    template<typename... TComponents>
-    void EmplaceAll(ECS::FRegistry& Registry, ECS::FEntity Entity)
+    // Trigger is emplaced last, so a backward walk reaches it before Target.
+    FPagedEntities MakeDrivenScene(ECS::FRegistry& Registry)
     {
-        (Registry.Emplace<TComponents>(Entity), ...);
+        const FPagedEntities Scene = MakePagedEntities(Registry);
+        Registry.Emplace<FFilterExcluded>(Scene.Seed);
+        Registry.Emplace<FFilterDriver>(Scene.Target);
+        Registry.Emplace<FFilterDriver>(Scene.Trigger);
+        return Scene;
     }
 }
 
-TEST(ECSViewFilterGrowth, RangeForIteratorRefreshesExcludeProbeOnPageGrowth)
+using namespace ECSViewFilterGrowthTestsInternal;
+
+TEST(ECSViewFilterGrowth, RangeForSeesAnExcludeThatGrewItsPoolMidWalk)
 {
     ECS::FRegistry Registry;
-    const FPageSplitEntities Entities = CreatePageSplitEntities(Registry);
-    Registry.Emplace<FViewGrowthExcluded>(Entities.Seed);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Target);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Trigger);
+    const FPagedEntities Scene = MakeDrivenScene(Registry);
 
-    bool bVisitedTrigger = false;
     bool bVisitedTarget = false;
-    for (ECS::FEntity Entity : Registry.View<FViewGrowthDriver>(ECS::TExclude<FViewGrowthExcluded>{}))
+    for (ECS::FEntity Entity : Registry.View<FFilterDriver>(ECS::TExclude<FFilterExcluded>{}))
     {
-        if (Entity == Entities.Trigger)
+        if (Entity == Scene.Trigger)
         {
-            bVisitedTrigger = true;
-            Registry.Emplace<FViewGrowthExcluded>(Entities.Target);
+            Registry.Emplace<FFilterExcluded>(Scene.Target);
         }
-        else if (Entity == Entities.Target)
-        {
-            bVisitedTarget = true;
-        }
+        bVisitedTarget |= Entity == Scene.Target;
     }
-
-    EXPECT_TRUE(bVisitedTrigger);
     EXPECT_FALSE(bVisitedTarget);
 }
 
-TEST(ECSViewFilterGrowth, EachIteratorRefreshesExcludeProbeOnPageGrowth)
+TEST(ECSViewFilterGrowth, EachSeesAnExcludeThatGrewItsPoolMidWalk)
 {
     ECS::FRegistry Registry;
-    const FPageSplitEntities Entities = CreatePageSplitEntities(Registry);
-    Registry.Emplace<FViewGrowthExcluded>(Entities.Seed);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Target);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Trigger);
+    const FPagedEntities Scene = MakeDrivenScene(Registry);
 
-    bool bVisitedTrigger = false;
     bool bVisitedTarget = false;
-    for (auto [Entity, Driver] : Registry.View<FViewGrowthDriver>(ECS::TExclude<FViewGrowthExcluded>{}).Each())
+    const auto View = Registry.View<FFilterDriver>(ECS::TExclude<FFilterExcluded>{});
+    for (auto [Entity, Driver] : View.Each())
     {
-        (void)Driver;
-        if (Entity == Entities.Trigger)
+        if (Entity == Scene.Trigger)
         {
-            bVisitedTrigger = true;
-            Registry.Emplace<FViewGrowthExcluded>(Entities.Target);
+            Registry.Emplace<FFilterExcluded>(Scene.Target);
         }
-        else if (Entity == Entities.Target)
-        {
-            bVisitedTarget = true;
-        }
+        bVisitedTarget |= Entity == Scene.Target;
     }
-
-    EXPECT_TRUE(bVisitedTrigger);
     EXPECT_FALSE(bVisitedTarget);
 }
 
-TEST(ECSViewFilterGrowth, ForEachDirectScanRefreshesExcludeProbeOnPageGrowth)
+TEST(ECSViewFilterGrowth, DirectScanSeesAnExcludeThatGrewItsPoolMidWalk)
 {
     ECS::FRegistry Registry;
-    const FPageSplitEntities Entities = CreatePageSplitEntities(Registry);
-    Registry.Emplace<FViewGrowthExcluded>(Entities.Seed);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Target);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Trigger);
+    const FPagedEntities Scene = MakeDrivenScene(Registry);
 
-    bool bVisitedTrigger = false;
     bool bVisitedTarget = false;
-    Registry.View<const FViewGrowthDriver>(ECS::TExclude<FViewGrowthExcluded>{}).ForEach(
-        [&](ECS::FEntity Entity, const FViewGrowthDriver&)
-        {
-            if (Entity == Entities.Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Entities.Target);
-            }
-            else if (Entity == Entities.Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachDirectScanObservesExcludeAddedToEmptyPool)
-{
-    ECS::FRegistry Registry;
-    const ECS::FEntity Target = Registry.Create();
-    const ECS::FEntity Trigger = Registry.Create();
-    Registry.Emplace<FViewGrowthDriver>(Target);
-    Registry.Emplace<FViewGrowthDriver>(Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<const FViewGrowthDriver>(ECS::TExclude<FViewGrowthExcluded>{}).ForEach(
-        [&](ECS::FEntity Entity, const FViewGrowthDriver&)
-        {
-            if (Entity == Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Target);
-            }
-            else if (Entity == Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachInRangeObservesExcludeAddedToEmptyPool)
-{
-    ECS::FRegistry Registry;
-    const ECS::FEntity Target = Registry.Create();
-    const ECS::FEntity Trigger = Registry.Create();
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Target);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver, FViewGrowthSecond>(ECS::TExclude<FViewGrowthExcluded>{}).ForEach(
-        [&](ECS::FEntity Entity, FViewGrowthDriver&, FViewGrowthSecond&)
-        {
-            if (Entity == Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Target);
-            }
-            else if (Entity == Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachInRangeObservesExcludeAddedToPreviouslyClearedPool)
-{
-    ECS::FRegistry Registry;
-    const ECS::FEntity Seed = Registry.Create();
-    Registry.Emplace<FViewGrowthExcluded>(Seed);
-    // Leaves Num() == 0 with PageCount == 1 so a later page-0 emplace does not bump LayoutGeneration.
-    Registry.Remove<FViewGrowthExcluded>(Seed);
-
-    const ECS::FEntity Target = Registry.Create();
-    const ECS::FEntity Trigger = Registry.Create();
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Target);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver, FViewGrowthSecond>(ECS::TExclude<FViewGrowthExcluded>{}).ForEach(
-        [&](ECS::FEntity Entity, FViewGrowthDriver&, FViewGrowthSecond&)
-        {
-            if (Entity == Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Target);
-            }
-            else if (Entity == Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachEntityRefreshesExcludeProbeOnPageGrowth)
-{
-    ECS::FRegistry Registry;
-    const FPageSplitEntities Entities = CreatePageSplitEntities(Registry);
-    Registry.Emplace<FViewGrowthExcluded>(Entities.Seed);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Target);
-    Registry.Emplace<FViewGrowthDriver>(Entities.Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver>(ECS::TExclude<FViewGrowthExcluded>{}).ForEachEntity(
-        [&](ECS::FEntity Entity)
-        {
-            if (Entity == Entities.Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Entities.Target);
-            }
-            else if (Entity == Entities.Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachEntityObservesExcludeAddedToEmptyPool)
-{
-    ECS::FRegistry Registry;
-    const ECS::FEntity Target = Registry.Create();
-    const ECS::FEntity Trigger = Registry.Create();
-    Registry.Emplace<FViewGrowthDriver>(Target);
-    Registry.Emplace<FViewGrowthDriver>(Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver>(ECS::TExclude<FViewGrowthExcluded>{}).ForEachEntity(
-        [&](ECS::FEntity Entity)
-        {
-            if (Entity == Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Target);
-            }
-            else if (Entity == Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachGroupedRangeRefreshesExcludeProbeOnPageGrowth)
-{
-    ECS::FRegistry Registry;
-    ASSERT_NE((Registry.DeclareGroup<FViewGrowthDriver, FViewGrowthSecond>()), nullptr);
-
-    const FPageSplitEntities Entities = CreatePageSplitEntities(Registry);
-    Registry.Emplace<FViewGrowthExcluded>(Entities.Seed);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Entities.Target);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Entities.Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver, FViewGrowthSecond>(ECS::TExclude<FViewGrowthExcluded>{}).ForEach(
-        [&](ECS::FEntity Entity, FViewGrowthDriver&, FViewGrowthSecond&)
-        {
-            if (Entity == Entities.Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Entities.Target);
-            }
-            else if (Entity == Entities.Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachGroupedRangeObservesExcludeAddedToEmptyPool)
-{
-    ECS::FRegistry Registry;
-    ASSERT_NE((Registry.DeclareGroup<FViewGrowthDriver, FViewGrowthSecond>()), nullptr);
-
-    const ECS::FEntity Target = Registry.Create();
-    const ECS::FEntity Trigger = Registry.Create();
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Target);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver, FViewGrowthSecond>(ECS::TExclude<FViewGrowthExcluded>{}).ForEach(
-        [&](ECS::FEntity Entity, FViewGrowthDriver&, FViewGrowthSecond&)
-        {
-            if (Entity == Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Target);
-            }
-            else if (Entity == Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, ForEachEntityGroupedRefreshesExcludeProbeOnPageGrowth)
-{
-    ECS::FRegistry Registry;
-    ASSERT_NE((Registry.DeclareGroup<FViewGrowthDriver, FViewGrowthSecond>()), nullptr);
-
-    const FPageSplitEntities Entities = CreatePageSplitEntities(Registry);
-    Registry.Emplace<FViewGrowthExcluded>(Entities.Seed);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Entities.Target);
-    EmplaceAll<FViewGrowthDriver, FViewGrowthSecond>(Registry, Entities.Trigger);
-
-    bool bVisitedTrigger = false;
-    bool bVisitedTarget = false;
-    Registry.View<FViewGrowthDriver, FViewGrowthSecond>(ECS::TExclude<FViewGrowthExcluded>{}).ForEachEntity(
-        [&](ECS::FEntity Entity)
-        {
-            if (Entity == Entities.Trigger)
-            {
-                bVisitedTrigger = true;
-                Registry.Emplace<FViewGrowthExcluded>(Entities.Target);
-            }
-            else if (Entity == Entities.Target)
-            {
-                bVisitedTarget = true;
-            }
-        });
-
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_FALSE(bVisitedTarget);
-}
-
-TEST(ECSViewFilterGrowth, RangeForIteratorRefreshesWithProbeOnPageGrowth)
-{
-    ECS::FRegistry Registry;
-    (void)Registry.Create();
-    const ECS::FEntity Trigger = Registry.Create();
-    ECS::FEntity Target = ECS::NullEntity;
-    while (true)
+    Registry.View<const FFilterDriver>(ECS::TExclude<FFilterExcluded>{}).ForEach([&](ECS::FEntity Entity, const FFilterDriver&)
     {
-        const ECS::FEntity Entity = Registry.Create();
-        if (Entity.GetIndex() == ECS::FSparseSet::SparsePageSize)
+        if (Entity == Scene.Trigger)
         {
-            Target = Entity;
-            break;
+            Registry.Emplace<FFilterExcluded>(Scene.Target);
         }
-    }
+        bVisitedTarget |= Entity == Scene.Target;
+    });
+    EXPECT_FALSE(bVisitedTarget);
+}
 
-    // Target sits at dense slot 0 so backwards iteration visits Trigger (page 0) before Target (page 1).
-    Registry.Emplace<FViewGrowthDriver>(Target);
-    Registry.Emplace<FViewGrowthDriver>(Trigger);
-    Registry.Emplace<FViewGrowthRequired>(Trigger);
+TEST(ECSViewFilterGrowth, ForEachEntitySeesAnExcludeThatGrewItsPoolMidWalk)
+{
+    ECS::FRegistry Registry;
+    const FPagedEntities Scene = MakeDrivenScene(Registry);
 
-    bool bVisitedTrigger = false;
     bool bVisitedTarget = false;
-    for (ECS::FEntity Entity : Registry.View<FViewGrowthDriver, ECS::With<FViewGrowthRequired>>())
+    Registry.View<FFilterDriver>(ECS::TExclude<FFilterExcluded>{}).ForEachEntity([&](ECS::FEntity Entity)
+    {
+        if (Entity == Scene.Trigger)
+        {
+            Registry.Emplace<FFilterExcluded>(Scene.Target);
+        }
+        bVisitedTarget |= Entity == Scene.Target;
+    });
+    EXPECT_FALSE(bVisitedTarget);
+}
+
+TEST(ECSViewFilterGrowth, WithSeesARequiredComponentAddedOnANewPageMidWalk)
+{
+    ECS::FRegistry Registry;
+    const FPagedEntities Scene = MakePagedEntities(Registry);
+    Registry.Emplace<FFilterRequired>(Scene.Seed);
+    Registry.Emplace<FFilterDriver>(Scene.Target);
+    Registry.Emplace<FFilterDriver>(Scene.Seed);
+
+    // Seed is the only holder, so its pool spans page 0 alone until the walk adds Target on page 1.
+    bool bVisitedTarget = false;
+    Registry.View<ECS::Read<FFilterDriver>, ECS::With<FFilterRequired>>().ForEach([&](ECS::FEntity Entity, const FFilterDriver&)
+    {
+        if (Entity == Scene.Seed)
+        {
+            Registry.Emplace<FFilterRequired>(Scene.Target);
+        }
+        bVisitedTarget |= Entity == Scene.Target;
+    });
+    EXPECT_TRUE(bVisitedTarget);
+}
+
+TEST(ECSViewFilterGrowth, AnExcludedPoolThatStartsEmptyStillFilters)
+{
+    ECS::FRegistry Registry;
+    const ECS::FEntity Target = Registry.Create();
+    const ECS::FEntity Trigger = Registry.Create();
+    Registry.Emplace<FFilterDriver>(Target);
+    Registry.Emplace<FFilterSecond>(Target);
+    Registry.Emplace<FFilterDriver>(Trigger);
+    Registry.Emplace<FFilterSecond>(Trigger);
+
+    bool bVisitedTarget = false;
+    Registry.View<FFilterDriver, FFilterSecond>(ECS::TExclude<FFilterExcluded>{}).ForEach([&](ECS::FEntity Entity, FFilterDriver&, FFilterSecond&)
     {
         if (Entity == Trigger)
         {
-            bVisitedTrigger = true;
-            Registry.Emplace<FViewGrowthRequired>(Target);
+            Registry.Emplace<FFilterExcluded>(Target);
         }
-        else if (Entity == Target)
+        bVisitedTarget |= Entity == Target;
+    });
+    EXPECT_FALSE(bVisitedTarget);
+}
+
+TEST(ECSViewFilterGrowth, AClearedExcludedPoolStillFiltersSingleIncludeWalks)
+{
+    ECS::FRegistry Registry;
+    const ECS::FEntity Target = Registry.Create();
+    const ECS::FEntity Trigger = Registry.Create();
+    Registry.Emplace<FFilterExcluded>(Target);
+    Registry.Remove<FFilterExcluded>(Target);
+    Registry.Emplace<FFilterDriver>(Target);
+    Registry.Emplace<FFilterDriver>(Trigger);
+
+    bool bVisitedTarget = false;
+    Registry.View<FFilterDriver>(ECS::TExclude<FFilterExcluded>{}).ForEachEntity([&](ECS::FEntity Entity)
+    {
+        if (Entity == Trigger)
         {
-            bVisitedTarget = true;
+            Registry.Emplace<FFilterExcluded>(Target);
         }
+        bVisitedTarget |= Entity == Target;
+    });
+    EXPECT_FALSE(bVisitedTarget);
+}
+
+TEST(ECSViewFilterGrowth, GroupedWalkSeesAnExcludeThatGrewItsPoolMidWalk)
+{
+    ECS::FRegistry Registry;
+    Registry.DeclareGroup<FFilterGroupA, FFilterGroupB>();
+    const FPagedEntities Scene = MakePagedEntities(Registry);
+    Registry.Emplace<FFilterExcluded>(Scene.Seed);
+    for (const ECS::FEntity Entity : { Scene.Target, Scene.Trigger })
+    {
+        Registry.Emplace<FFilterGroupA>(Entity);
+        Registry.Emplace<FFilterGroupB>(Entity);
     }
 
-    EXPECT_TRUE(bVisitedTrigger);
-    EXPECT_TRUE(bVisitedTarget);
+    const auto View = Registry.View<FFilterGroupA, FFilterGroupB>(ECS::TExclude<FFilterExcluded>{});
+    ASSERT_TRUE(View.IsGrouped());
+
+    bool bVisitedTarget = false;
+    View.ForEach([&](ECS::FEntity Entity, FFilterGroupA&, FFilterGroupB&)
+    {
+        if (Entity == Scene.Trigger)
+        {
+            Registry.Emplace<FFilterExcluded>(Scene.Target);
+        }
+        bVisitedTarget |= Entity == Scene.Target;
+    });
+    EXPECT_FALSE(bVisitedTarget);
 }

@@ -164,7 +164,7 @@ namespace Lumina
 
         // Component billboards come from the retained table, and the frame's own list holds editor icons and immediate draws.
         const RHI::TGPUSpan<FBillboardInstance> Retained = BillboardRecords.Table;
-        if ((BillboardInstances.IsEmpty() && Retained.Count == 0u) || !FrameSettings.ShouldDrawBillboards())
+        if ((BillboardInstances.IsEmpty() && Retained.Count == 0u) || !FrameSettings.bDrawBillboards || !ShowsEditorOverlays())
         {
             return;
         }
@@ -608,8 +608,16 @@ namespace Lumina
 
     void FDefaultSceneRenderer::DebugDrawPass(RHI::FCmdListH CL)
     {
+        DrawDebugFrame(CL, RenderFrame->Primitives.DebugDraw);
+        if (ShowsEditorOverlays())
+        {
+            DrawDebugFrame(CL, RenderFrame->Primitives.EditorDebugDraw);
+        }
+    }
+
+    void FDefaultSceneRenderer::DrawDebugFrame(RHI::FCmdListH CL, const FDebugDrawRenderer::FFrame& Debug)
+    {
         using FDebug = FDebugDrawRenderer;
-        const FDebug::FFrame& Debug = RenderFrame->Primitives.DebugDraw;
         if (!Debug.HasGeometry())
         {
             return;

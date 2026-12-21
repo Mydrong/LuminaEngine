@@ -1,6 +1,7 @@
 #include "RuntimePCH.h"
 #include "SceneRendererInternal.h"
 #include "FileSystem/FileSystem.h"
+#include "Platform/Time/PlatformTime.h"
 #include "Renderer/SMAA/AreaTex.h"
 #include "Renderer/SMAA/SearchTex.h"
 #include "Renderer/LTC/LTCTables.h"
@@ -80,12 +81,32 @@ namespace Lumina
     int32 FDefaultSceneRenderer::RegisterCaptureView(const FUIntVector2& Size)
     {
         const FUIntVector2 ClampedSize = Math::Max(Size, FUIntVector2(1));
+        int32 Released = -1;
         for (int32 i = 1; i < SceneViews.Num(); ++i)
         {
-            if (!SceneViews[i].bEnabled && !SceneViews[i].bReservedForProbeBake && !SceneViews[i].bCapturePool && SceneViews[i].Size == ClampedSize)
+            FSceneView& View = SceneViews[i];
+            if (View.bEnabled || View.bReservedForProbeBake || View.bCapturePool)
             {
+                continue;
+            }
+            if (View.Size == ClampedSize)
+            {
+                View.bReleasePending = false;
                 return i;
             }
+            if (Released < 0 && View.Size == FUIntVector2(0u))
+            {
+                Released = i;
+            }
+        }
+
+        if (Released >= 0)
+        {
+            FSceneView& View = SceneViews[Released];
+            View.Size        = ClampedSize;
+            View.DisplaySize = ClampedSize;
+            InitViewImages(View);
+            return Released;
         }
 
         if (static_cast<uint32>(SceneViews.Num()) >= MaxSceneViews)
@@ -98,7 +119,7 @@ namespace Lumina
         return Handle;
     }
 
-    bool FDefaultSceneRenderer::SetCaptureView(int32 Handle, const FViewVolume& View, bool bEnabled)
+    bool FDefaultSceneRenderer::SetCaptureView(int32 Handle, const FViewVolume& View, bool bEnabled, bool bEditorView)
     {
         if (Handle <= 0 || Handle >= SceneViews.Num())
         {
@@ -106,7 +127,18 @@ namespace Lumina
         }
         SceneViews[Handle].PendingViewVolume = View;
         SceneViews[Handle].bEnabled          = bEnabled;
+        SceneViews[Handle].bEditorView       = bEditorView;
         return true;
+    }
+
+    void FDefaultSceneRenderer::ReleaseCaptureView(int32 Handle)
+    {
+        if (Handle <= 0 || Handle >= SceneViews.Num() || SceneViews[Handle].bCapturePool || SceneViews[Handle].bReservedForProbeBake)
+        {
+            return;
+        }
+        SceneViews[Handle].bEnabled        = false;
+        SceneViews[Handle].bReleasePending = true;
     }
 
     int32 FDefaultSceneRenderer::GetCaptureDisplayResourceID(int32 Handle) const
@@ -865,12 +897,24 @@ namespace Lumina
         Globals.CullData.CullNearPlane             = Globals.NearPlane;
         Globals.CullData.CullFarPlane              = Globals.FarPlane;
 
+        // The pyramid is built from the primary's depth, so fog culled by it would leave this view's fog missing in the primary's shapes.
+        Globals.CullData.DepthPyramidIndex = Constants::kIndexNoneU32;
+
         // This view's own depth, since the sky pass discards wherever that depth holds geometry.
         Globals.SceneDepthIndex = (uint32)CurrentView->Images[(int)ENamedImage::DepthAttachment].GetResourceID();
 
-        // The far shadow mask and indirect diffuse are traced from the primary camera's depth, which no other view shares.
+        // Every screen-space term is traced from the primary camera's depth, so another view would stamp the primary's image onto its own.
+        Globals.GTAOSettings.AOTextureIndex       = Constants::kIndexNoneU32;
         Globals.GTAOSettings.SunShadowMaskIndex   = Constants::kIndexNoneU32;
+        Globals.GTAOSettings.SkyOcclusionIndex    = Constants::kIndexNoneU32;
         Globals.GTAOSettings.IndirectDiffuseIndex = Constants::kIndexNoneU32;
+
+        // This view writes its own extension targets, so lighting has to read those and not the primary's.
+        if (Globals.GBufferEIndex != Constants::kIndexNoneU32)
+        {
+            Globals.GBufferEIndex = (uint32)CurrentView->Images[(int)ENamedImage::GBufferE].GetResourceID();
+            Globals.GBufferFIndex = (uint32)CurrentView->Images[(int)ENamedImage::GBufferF].GetResourceID();
+        }
 
         PublishFogGlobals(Globals);
         PublishWeatherGlobals(Globals);
@@ -920,6 +964,12 @@ namespace Lumina
         VisBufferClassifyPass(CL);
         MaterialGBufferPass(CL);
         DeferredLightingPass(CL);
+        #if USING(WITH_EDITOR)
+        if (CurrentView->bEditorView)
+        {
+            PickerResolvePass(CL);
+        }
+        #endif
         if (CaptureHas(ECaptureFeature::Reflections))
         {
             ScreenSpaceReflectionsPass(CL);
@@ -949,6 +999,33 @@ namespace Lumina
             OITResolvePass(CL);
             UnorderedTranslucentPass(CL);
         }
+
+        // A view the editor asked for shows what the scene holds, its particles and world text among it, which a capture component leaves out.
+        if (CurrentCapture == nullptr)
+        {
+            #if USING(WITH_EDITOR)
+            if (CurrentView->bEditorView)
+            {
+                DebugDrawPass(CL);
+            }
+            #endif
+            ParticleRenderPass(CL);
+            #if USING(WITH_EDITOR)
+            if (CurrentView->bEditorView)
+            {
+                SCENE_GPU_SCOPE(CL, "Billboards");
+                BillboardPass(CL);
+            }
+            #endif
+            SpritePass(CL);
+            TextPass(CL);
+            #if USING(WITH_EDITOR)
+            if (CurrentView->bEditorView)
+            {
+                IssuePickerReadback(CL);
+            }
+            #endif
+        }
         if (bPostProcess)
         {
             DepthOfFieldPass(CL);
@@ -972,6 +1049,14 @@ namespace Lumina
             SMAABlendWeightPass(CL);
             SMAANeighborhoodBlendPass(CL);
         }
+
+        #if USING(WITH_EDITOR)
+        if (CurrentView->bEditorView)
+        {
+            EditorGridPass(CL);
+            SelectionOutlinePass(CL);
+        }
+        #endif
     }
 
     void FDefaultSceneRenderer::SwapchainResized(FVector2 NewSize)
@@ -986,7 +1071,7 @@ namespace Lumina
         bHasPendingPrimarySize = true;
     }
 
-    // Quantized with hysteresis while the panel is moving, since each apply is a full image realloc, then exact once it settles.
+    // Each apply is a full image realloc, so a moving panel keeps the last size stretched over it and applies the exact one once it settles.
     void FDefaultSceneRenderer::SetPrimaryViewSize(const FUIntVector2& SizePixels)
     {
         bPrimaryTracksSwapchain = false;
@@ -996,58 +1081,26 @@ namespace Lumina
             return;
         }
 
-        constexpr uint32 kViewSizeGranularity = 128;
-        constexpr uint32 kShrinkDeadBand      = 2 * kViewSizeGranularity;
-        constexpr uint32 kSettleFrames        = 8;
+        // Timed rather than counted, since a fast editor runs through a frame count between two steps of one drag.
+        constexpr double kSettleSeconds = 0.25;
 
+        const double Now = PlatformTime::Seconds();
         const FUIntVector2 Exact(Math::Max(SizePixels.x, 1u), Math::Max(SizePixels.y, 1u));
-        if (Exact == LastRequestedPrimarySize)
+        if (Exact != LastRequestedPrimarySize)
         {
-            PrimarySizeStableFrames = Math::Min(PrimarySizeStableFrames + 1u, kSettleFrames);
-        }
-        else
-        {
-            LastRequestedPrimarySize = Exact;
-            PrimarySizeStableFrames  = 0;
+            LastRequestedPrimarySize  = Exact;
+            PrimarySizeChangedSeconds = Now;
         }
 
-        // The panel blits the whole image, so any slack would resample the scene and the UI text with it.
-        if (PrimarySizeStableFrames == kSettleFrames)
-        {
-            if (Exact != SceneViews[0].DisplaySize)
-            {
-                PendingPrimarySize     = Exact;
-                bHasPendingPrimarySize = true;
-            }
-            return;
-        }
-
-        auto RoundUp = [](uint32 V)
-        {
-            const uint32 Clamped = Math::Max(V, 1u);
-            return ((Clamped + kViewSizeGranularity - 1u) / kViewSizeGranularity) * kViewSizeGranularity;
-        };
-
-        const FUIntVector2 Wanted(RoundUp(SizePixels.x), RoundUp(SizePixels.y));
+        // A view that was never sized has nothing worth stretching, so it takes the size at once.
         const FUIntVector2 Current = SceneViews[0].DisplaySize;
-
-        auto Pick = [](uint32 WantedAxis, uint32 CurrentAxis)
+        const bool bUnsized = Current.x <= 1u || Current.y <= 1u;
+        if ((Now - PrimarySizeChangedSeconds >= kSettleSeconds || bUnsized) && Exact != Current)
         {
-            const bool bGrow   = WantedAxis > CurrentAxis;
-            const bool bShrink = WantedAxis + kShrinkDeadBand <= CurrentAxis;
-            return (bGrow || bShrink) ? WantedAxis : CurrentAxis;
-        };
-
-        const FUIntVector2 Target(Pick(Wanted.x, Current.x), Pick(Wanted.y, Current.y));
-        if (Target == Current)
-        {
-            bHasPendingPrimarySize = false;
-            return;
+            // Resizing here would drop the last good frame of a world that cannot repaint; Extract applies it.
+            PendingPrimarySize     = Exact;
+            bHasPendingPrimarySize = true;
         }
-
-        // Resizing here would drop the last good frame of a world that cannot repaint; Extract applies it.
-        PendingPrimarySize     = Target;
-        bHasPendingPrimarySize = true;
     }
 
     void FDefaultSceneRenderer::ApplyPendingPrimarySize()
@@ -1862,6 +1915,10 @@ namespace Lumina
         const FUIntVector2 Extent        = View.Size;
         const FUIntVector2 DisplayExtent = View.DisplaySize;
 
+        // A view taken over by a new owner, or resized, has no last camera worth reprojecting through.
+        View.bPrevViewProjectionValid = false;
+        View.bCloudHistoryValid       = false;
+        View.bFroxelHistoryValid      = false;
         for (int i = 0; i < (int)ENamedImage::Num; ++i)
         {
             View.Images[i] = NamedImages[i].Borrow();
@@ -2462,10 +2519,17 @@ namespace Lumina
 
     namespace
     {
+        // By bytecode where it is known, so materials that compile to the same code share one pipeline.
+        uint64 PipelineShaderKey(FShaderH Shader)
+        {
+            const FShaderEntry* Entry = FShaderLibrary::Resolve(Shader);
+            return Entry != nullptr && Entry->ContentHash != 0 ? Entry->ContentHash : Shader.Handle;
+        }
+
         uint64 HashComputeKey(FShaderH CS, TSpan<const RHI::FSpecializationConstant> Constants)
         {
             size_t Seed = 0;
-            Hash::HashCombine(Seed, CS.Handle);
+            Hash::HashCombine(Seed, PipelineShaderKey(CS));
             Hash::HashCombine(Seed, 0xC0C0C0C0ull);   // disambiguate from graphics keys
             for (const RHI::FSpecializationConstant& Constant : Constants)
             {
@@ -2638,9 +2702,9 @@ namespace Lumina
     uint64 FDefaultSceneRenderer::HashGraphicsKey(const FGraphicsPipelineKey& Key)
     {
         size_t Seed = 0;
-        Hash::HashCombine(Seed, Key.VS.Handle);
-        Hash::HashCombine(Seed, Key.PS.Handle);
-        Hash::HashCombine(Seed, Key.MS.Handle);
+        Hash::HashCombine(Seed, PipelineShaderKey(Key.VS));
+        Hash::HashCombine(Seed, PipelineShaderKey(Key.PS));
+        Hash::HashCombine(Seed, PipelineShaderKey(Key.MS));
         Hash::HashCombine(Seed, PackRasterState(Key));
         for (const RHI::FColorTarget& Target : Key.ColorTargets)
         {

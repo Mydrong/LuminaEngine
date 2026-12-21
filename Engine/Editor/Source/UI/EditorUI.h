@@ -8,6 +8,7 @@
 #include "Tools/EditorToolHost.h"
 #include "Tools/EditorToolModal.h"
 #include "Tools/UI/DevelopmentToolUI.h"
+#include "Tools/UI/DevUI/DevConsole.h"
 #include "Tools/UI/ImGui/ImGuiX.h"
 #include "Tools/Impostor/ImpostorBaker.h"
 #include "Play/StandaloneLauncher.h"
@@ -164,6 +165,7 @@ namespace Lumina
         void OpenPropertyMatrix(TVector<FGuid> Assets) override;
         void OpenSettings(CClass* Page, FStringView Search = {}) override;
         bool ConfirmWritable(TVector<FString> VirtualPaths, TMoveOnlyFunction<void()> Then, bool bThenSaves = true) override;
+        FDevConsole* GetPlayConsole() override { return &PlayConsole; }
 
         // Exits a few frames from now past the unsaved-changes prompt and any other modal, so an agent's reply goes out first.
         void QuitWithoutPrompt();
@@ -196,6 +198,10 @@ namespace Lumina
         bool SubmitToolMainWindow(const FUpdateContext& UpdateContext, FEditorTool* EditorTool, ImGuiID TopLevelDockspaceID);
         void DrawToolContents(const FUpdateContext& UpdateContext, FEditorTool* Tool);
 
+        // The main view alone, or split with the tool's extra panes beside it.
+        void DrawToolViewportContent(const FUpdateContext& UpdateContext, FEditorTool* Tool);
+        void DrawToolMainViewport(const FUpdateContext& UpdateContext, FEditorTool* Tool);
+
         // Right-click menu on a tool's dock tab, called between the tool's Begin() and End() where the last item is its tab.
         void DrawToolTabContextMenu(FEditorTool* EditorTool);
 
@@ -209,6 +215,8 @@ namespace Lumina
 
         // Multiplayer PIE spawns and destroys the extra-player Game Preview tools (players 2..N).
         void CreateGameViewportTool();
+        void AddGamePreviewPlayer();
+        bool StartGamePreviewPlayer(CWorld* Source, int32 PlayerIndex);
         void DestroyGameViewportTool();
 
         void DrawTitleBarMenu(const FUpdateContext& UpdateContext);
@@ -328,12 +336,14 @@ namespace Lumina
             bool OnEvent(FEvent& Event) override { return Owner->OnShortcutEvent(Event); }
         };
         FShortcutLayer                                  ShortcutLayer;
+        FDevConsole                                     PlayConsole;
 
         // Extra-player Game Preview tools, non-owning since each tool owns its own PIE world.
         struct FExtraGamePreview
         {
             CWorld*           World = nullptr;
             FGamePreviewTool* Tool  = nullptr;
+            int32             PlayerIndex = 0;
         };
         TVector<FExtraGamePreview>                      ExtraGamePreviews;
 

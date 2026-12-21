@@ -16,6 +16,7 @@
 #include "FileSystem/FileSystem.h"
 #include "Input/InputContext.h"
 #include "Input/InputViewport.h"
+#include "Tools/UI/DevUI/DevConsole.h"
 #include "Log/Log.h"
 #include "Renderer/RHI.h"
 #include "Renderer/RHICore.h"
@@ -349,7 +350,7 @@ namespace Lumina
         Options.JointDistance  = EditorToolInternal::CVarSkeletonJointDist.GetValue();
         Options.ShapeDistance  = EditorToolInternal::CVarSkeletonShapeDist.GetValue();
 
-        SkeletonDebugDraw::DrawWorldSkeletons(World.Get(), World->GetDebugInterface(), Options);
+        SkeletonDebugDraw::DrawWorldSkeletons(World.Get(), World->GetEditorDebugInterface(), Options);
     }
 
     void FEditorTool::DrawSkeletonNameLabels(const ImVec2& ViewportOrigin, const ImVec2& ViewportSize)
@@ -1298,6 +1299,14 @@ namespace Lumina
         {
             const float ToolbarBottom = Math::Max(ViewportToolbarBottom - WindowPosition.y, 0.0f);
             Scene->SetDebugTextTopInset(ToolbarBottom * (float)Scene->GetRenderExtent().y / ViewportSize.y);
+        }
+
+        if (World != nullptr && World->IsGameWorld() && FInputViewportRegistry::Get().GetActiveViewport() == InputViewport.get())
+        {
+            if (FDevConsole* Console = ToolContext->GetPlayConsole())
+            {
+                Console->Draw(FVector2(WindowPosition.x, WindowPosition.y), FVector2(ViewportSize.x, ViewportSize.y), World.Get());
+            }
         }
 
         // Not while ejected, since the editor owns the camera and a click is a selection.
@@ -2304,13 +2313,7 @@ namespace Lumina
 
     void FEditorTool::BeginEditorLookCapture()
     {
-        if (InputViewport == nullptr)
-        {
-            return;
-        }
-        InputViewport->SetEditorCameraCapturing(true);
-        FInputViewportRegistry::Get().ApplyActiveCursorMode();
-        SyncImGuiInputFlags();
+        SetViewportLookCapture(InputViewport.get(), true);
         CameraState.SpeedAtLookStart = CameraState.Speed;
     }
 
@@ -2326,16 +2329,21 @@ namespace Lumina
 
     void FEditorTool::EndEditorLookCapture()
     {
-        if (InputViewport == nullptr)
+        SetViewportLookCapture(InputViewport.get(), false);
+    }
+
+    void FEditorTool::SetViewportLookCapture(FInputViewport* Viewport, bool bCaptured)
+    {
+        if (Viewport == nullptr)
         {
             return;
         }
-        InputViewport->SetEditorCameraCapturing(false);
+        Viewport->SetEditorCameraCapturing(bCaptured);
         FInputViewportRegistry::Get().ApplyActiveCursorMode();
         SyncImGuiInputFlags();
 
         // The wheel only steps the speed during a look, so its end saves every notch at once.
-        if (CameraState.Speed != CameraState.SpeedAtLookStart)
+        if (!bCaptured && CameraState.Speed != CameraState.SpeedAtLookStart)
         {
             SaveCameraSpeed();
         }
@@ -2364,7 +2372,8 @@ namespace Lumina
         }
 
         FEditorGridRequest& Grid = GridWorld->GetEntityRegistry().Ctx().GetOrEmplace<FEditorGridRequest>();
-        Grid.bEnabled = HasEditorCameraControl() && bWorldGridEnabled;
+        Grid.bEnabled    = bWorldGridEnabled;
+        Grid.bInMainView = HasEditorCameraControl();
         if (!Grid.bEnabled)
         {
             return;
@@ -2378,9 +2387,9 @@ namespace Lumina
         Grid.MinorColor   = Settings->MinorLineColor;
         Grid.MajorColor   = Settings->MajorLineColor;
 
-        if (Settings->bShowVerticalAxis)
+        if (Settings->bShowVerticalAxis && Grid.bInMainView)
         {
-            GridWorld->GetDebugInterface()->DrawLine(FVector3(0.0f, 0.0f, 0.0f), FVector3(0.0f, Grid.FadeDistance, 0.0f),
+            GridWorld->GetEditorDebugInterface()->DrawLine(FVector3(0.0f, 0.0f, 0.0f), FVector3(0.0f, Grid.FadeDistance, 0.0f),
                                                      FVector4(0.0f, 1.0f, 0.0f, 1.0f), Settings->VerticalAxisThickness);
         }
     }
@@ -2488,6 +2497,7 @@ namespace Lumina
     {
         if (!CanTransact())
         {
+            OnPlayEditBegin(Entities, STransformComponent::StaticStruct());
             return;
         }
 
@@ -2510,6 +2520,7 @@ namespace Lumina
     {
         if (!CanTransact())
         {
+            OnPlayEditBegin(Entities, ComponentType);
             return;
         }
 
@@ -2597,6 +2608,7 @@ namespace Lumina
     {
         if (!CanTransact())
         {
+            OnPlayEditEnd();
             return;
         }
 
@@ -2741,7 +2753,7 @@ namespace Lumina
         }
 
         const FVector4 Color(0.35f, 0.85f, 1.0f, 1.0f);
-        FWorldDebugInterface* Draw = World->GetDebugInterface();
+        FWorldDebugInterface* Draw = World->GetEditorDebugInterface();
         Draw->DrawCircle(Hit.Location, Hit.Normal, 0.25f, Color, 2.0f, false);
         Draw->DrawArrow(Hit.Location, Hit.Normal, 0.4f, Color, 2.0f, false, 0.0f, 0.08f);
     }
