@@ -407,8 +407,12 @@ namespace Lumina
 
     bool FDefaultSceneRenderer::IsPickerTargetView() const
     {
+    #if USING(WITH_EDITOR)
         return PickerViewThisFrame == 0 ? CurrentView->bIsPrimary
             : PickerViewThisFrame < SceneViews.Num() && CurrentView == &SceneViews[PickerViewThisFrame];
+    #else
+        return false;
+    #endif
     }
 
     #if USING(WITH_EDITOR)
