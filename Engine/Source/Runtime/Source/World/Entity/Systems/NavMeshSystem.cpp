@@ -2402,6 +2402,13 @@ namespace Lumina
                 Comp.Runtime.SettlingTiles.Reset();
             }
 
+            // A tile mid-rebake stays dirty until that result lands, or the older of two rebakes could finish last and stick.
+            THashSet<uint64> RebakingTiles;
+            for (const TSharedPtr<FNavTileRebake>& Job : Comp.Runtime.PendingRebakes)
+            {
+                RebakingTiles.Add(PackTileKey(Job->TileX, Job->TileY));
+            }
+
             // Batches keep starting until the cap is reached, since tiles scattered over a big world each make a small batch of their own.
             const uint32 MaxConcurrent = (uint32)Math::Max(1, NavSettings().MaxConcurrentTileRebakes);
             while (!Comp.Runtime.DirtyTiles.IsEmpty() && static_cast<uint32>(Comp.Runtime.PendingRebakes.Num()) < MaxConcurrent)
@@ -2411,6 +2418,12 @@ namespace Lumina
 
                 // A batch gathers the union of its tiles, so scattered tiles re-tessellate everything between.
                 TVector<uint64> Candidates(Comp.Runtime.DirtyTiles.begin(), Comp.Runtime.DirtyTiles.end());
+                Candidates.RemoveAll([&RebakingTiles](uint64 Key) { return RebakingTiles.Contains(Key); });
+                if (Candidates.IsEmpty())
+                {
+                    break;
+                }
+
                 int32 SeedX, SeedY;
                 NavTile::UnpackKey(Candidates[0], SeedX, SeedY);
 

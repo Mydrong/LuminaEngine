@@ -6,6 +6,7 @@
 #include "Assets/AssetTypes/Mesh/StaticMesh/StaticMesh.h"
 #include "Config/NavigationSettings.h"
 #include "Core/Engine/Engine.h"
+#include "Core/Templates/LuminaTemplate.h"
 #include "Renderer/MeshData.h"
 #include "World/Scene/RenderScene/SceneMeshes.h"
 #include "NavWorldTestUtil.h"
@@ -142,6 +143,36 @@ TEST(NavSourceTracking, AColliderAddedAfterTheBakeCarvesTheMesh)
     NavTest::SpawnBox(World.Registry(), FVector3(10.0f, 0.7f, 10.0f), FVector3(2.0f, 0.7f, 2.0f));
     ASSERT_TRUE(World.WaitSettled());
     EXPECT_FALSE(World.IsGroundWalkable(10.0f, 10.0f));
+    World.Stop();
+}
+
+// A tile that changes again mid-rebake must end up with the later geometry, whichever rebake finishes last.
+TEST(NavSourceTracking, GroundAddedWhileItsTileRebakesLeavesNoHole)
+{
+    // Uncapped, so every change kicks its rebake at once and batches queue up behind each other.
+    const TGuardValue<int32> Uncapped(GetMutableDefault<CNavigationSettings>()->MaxConcurrentTileRebakes, 4096);
+    NavTest::FNavWorld World;
+    World.Create(256.0f);
+    World.Start();
+    ASSERT_TRUE(World.WaitReady());
+    constexpr float SurfaceY = 4.0f;
+    ASSERT_FALSE(World.IsGroundWalkable(64.0f, 0.0f, SurfaceY));
+
+    // One tick notices a change and the next kicks its rebake.
+    auto SpawnAndKick = [&World](const FVector3& Location, const FVector3& Half)
+    {
+        NavTest::SpawnBox(World.Registry(), Location, Half);
+        World.Tick();
+        World.Tick();
+    };
+
+    // Half the world keeps the build pool busy while the two rebakes of the same tile queue behind it.
+    SpawnAndKick(FVector3(-64.0f, 0.1f, 0.0f), FVector3(56.0f, 0.1f, 120.0f));
+    SpawnAndKick(FVector3(64.0f, 0.1f, 0.0f), FVector3(48.0f, 0.1f, 48.0f));
+    SpawnAndKick(FVector3(64.0f, SurfaceY - 0.5f, 0.0f), FVector3(40.0f, 0.5f, 40.0f));
+    ASSERT_TRUE(World.WaitSettled());
+
+    EXPECT_TRUE(World.IsGroundWalkable(64.0f, 0.0f, SurfaceY)) << "the rebake from before the ground arrived overwrote the one that saw it";
     World.Stop();
 }
 
