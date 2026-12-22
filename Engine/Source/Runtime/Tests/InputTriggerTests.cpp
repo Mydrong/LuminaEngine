@@ -281,6 +281,111 @@ TEST_F(InputTriggerTests, ChordOnAMissingActionNeverFires)
     EXPECT_FALSE(ActionState("Special", Context).IsDown());
 }
 
+TEST_F(InputTriggerTests, ShiftChordTakesItsKeyFromThePlainBindingUntilRelease)
+{
+    Author({ MakeDigital("Plain", Lumina::EKey::V),
+        MakeAction("Shifted", Lumina::EInputActionType::Digital, { KeyBinding(SKey(Lumina::EKey::V, false, true)) }) });
+    FInputContext Context;
+
+    PressKey(Context, Lumina::EKey::LeftShift);
+    PressKey(Context, Lumina::EKey::V);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("Shifted", Context).IsPressed());
+    EXPECT_FALSE(ActionState("Plain", Context).IsDown());
+
+    ReleaseKey(Context, Lumina::EKey::LeftShift);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("Shifted", Context).IsReleased());
+    EXPECT_FALSE(ActionState("Plain", Context).IsDown()) << "V is still the chord's until it comes up";
+
+    ReleaseKey(Context, Lumina::EKey::V);
+    Tick(Context);
+    Tap(Context, Lumina::EKey::V);
+    EXPECT_TRUE(ActionState("Plain", Context).IsReleased()) << "a fresh V press is plain again";
+}
+
+TEST_F(InputTriggerTests, ShiftPressedAfterThePlainKeyDoesNotFireTheChord)
+{
+    Author({ MakeDigital("Plain", Lumina::EKey::V),
+        MakeAction("Shifted", Lumina::EInputActionType::Digital, { KeyBinding(SKey(Lumina::EKey::V, false, true)) }) });
+    FInputContext Context;
+
+    PressKey(Context, Lumina::EKey::V);
+    Tick(Context);
+    PressKey(Context, Lumina::EKey::LeftShift);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("Plain", Context).IsDown());
+    EXPECT_FALSE(ActionState("Shifted", Context).IsDown());
+}
+
+TEST_F(InputTriggerTests, ExtraModifierDoesNotBlockAKeyWithoutAChord)
+{
+    Author({ MakeDigital("Sprint", Lumina::EKey::LeftShift), MakeDigital("Walk", Lumina::EKey::W) });
+    FInputContext Context;
+
+    PressKey(Context, Lumina::EKey::LeftShift);
+    PressKey(Context, Lumina::EKey::W);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("Sprint", Context).IsDown());
+    EXPECT_TRUE(ActionState("Walk", Context).IsDown());
+}
+
+TEST_F(InputTriggerTests, ChordWithMoreModifiersWins)
+{
+    Author({ MakeAction("Shifted", Lumina::EInputActionType::Digital, { KeyBinding(SKey(Lumina::EKey::V, false, true)) }),
+        MakeAction("CtrlShifted", Lumina::EInputActionType::Digital, { KeyBinding(SKey(Lumina::EKey::V, true, true)) }) });
+    FInputContext Context;
+
+    PressKey(Context, Lumina::EKey::LeftControl);
+    PressKey(Context, Lumina::EKey::LeftShift);
+    PressKey(Context, Lumina::EKey::V);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("CtrlShifted", Context).IsDown());
+    EXPECT_FALSE(ActionState("Shifted", Context).IsDown());
+}
+
+TEST_F(InputTriggerTests, IdenticalBindingsAllFire)
+{
+    Author({ MakeDigital("Sprint", Lumina::EKey::LeftShift), MakeDigital("Roll", Lumina::EKey::LeftShift) });
+    FInputContext Context;
+
+    PressKey(Context, Lumina::EKey::LeftShift);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("Sprint", Context).IsDown());
+    EXPECT_TRUE(ActionState("Roll", Context).IsDown());
+}
+
+TEST_F(InputTriggerTests, BlockedChordLeavesItsKeyToThePlainBinding)
+{
+    SInputAction Plain = MakeDigital("Plain", Lumina::EKey::V);
+    Plain.bRunsInUI = true;
+    Author({ Plain, MakeAction("Shifted", Lumina::EInputActionType::Digital, { KeyBinding(SKey(Lumina::EKey::V, false, true)) }) });
+    FInputContext Context;
+    Context.SetInputMode(Lumina::EInputMode::UI);
+
+    PressKey(Context, Lumina::EKey::LeftShift);
+    PressKey(Context, Lumina::EKey::V);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("Plain", Context).IsDown());
+    EXPECT_FALSE(ActionState("Shifted", Context).IsDown());
+}
+
+TEST_F(InputTriggerTests, ShiftChordOnAMouseButtonTakesItFromThePlainBinding)
+{
+    SKey ShiftClick(Lumina::EMouseKey::ButtonLeft);
+    ShiftClick.bShift = true;
+    Author({ MakeAction("Click", Lumina::EInputActionType::Digital, { KeyBinding(SKey(Lumina::EMouseKey::ButtonLeft)) }),
+        MakeAction("ShiftClick", Lumina::EInputActionType::Digital, { KeyBinding(ShiftClick) }) });
+    FInputContext Context;
+
+    PressKey(Context, Lumina::EKey::LeftShift);
+    FMouseButtonPressedEvent Press(Lumina::EMouseKey::ButtonLeft, 0.0f, 0.0f);
+    Context.OnEvent(Press);
+    Tick(Context);
+    EXPECT_TRUE(ActionState("ShiftClick", Context).IsDown());
+    EXPECT_FALSE(ActionState("Click", Context).IsDown());
+}
+
 TEST_F(InputTriggerTests, ToggleFlipsOnEachPressAndSurvivesASettingsChange)
 {
     Author({ MakeDigital("Crouch", Lumina::EKey::C) });

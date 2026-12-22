@@ -67,6 +67,18 @@ namespace Lumina
         bool IsKeyDownRaw(EKey K) const                 { return Input::IsDown(KeyStates[(uint32)K]); }
         bool IsMouseButtonDownRaw(EMouseKey M) const    { return Input::IsDown(MouseStates[(uint32)M]); }
 
+        // The chord that claimed Key's button when it went down and keeps it until release, or an unbound key.
+        const SKey& GetClaimedChord(const SKey& Key) const
+        {
+            return Key.IsMouse() ? MouseClaims[(uint32)Key.MouseButton] : KeyClaims[(uint32)Key.Key];
+        }
+
+        // Key must be a valid keyboard or mouse binding.
+        void ClaimChord(const SKey& Key)
+        {
+            (Key.IsMouse() ? MouseClaims[(uint32)Key.MouseButton] : KeyClaims[(uint32)Key.Key]) = Key;
+        }
+
         // Either side's key counts, read from key state so a chord works in every input mode.
         bool IsCtrlDownRaw() const  { return IsKeyDownRaw(EKey::LeftControl) || IsKeyDownRaw(EKey::RightControl); }
         bool IsShiftDownRaw() const { return IsKeyDownRaw(EKey::LeftShift) || IsKeyDownRaw(EKey::RightShift); }
@@ -170,6 +182,9 @@ namespace Lumina
 
         TArray<Input::EButtonState, (uint32)EKey::Num>      KeyStates = {};
         TArray<Input::EButtonState, (uint32)EMouseKey::Num> MouseStates = {};
+
+        TArray<SKey, (uint32)EKey::Num>      KeyClaims = {};
+        TArray<SKey, (uint32)EMouseKey::Num> MouseClaims = {};
 
         FGamepadState Gamepad;
         EInputDevice  LastUsedDevice = EInputDevice::KeyboardMouse;

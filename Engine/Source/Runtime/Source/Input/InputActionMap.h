@@ -53,6 +53,9 @@ namespace Lumina
 
         void Rebuild();
 
+        // Gives each held, unclaimed key to its most specific chord, so Shift+V never also fires V.
+        void ClaimChords(FInputContext& Context) const;
+
         const SInputMappingContext* FindMappingContext(FName Name) const;
 
         // Whether the context's pushed layers, or failing those its input mode, let this action fire.
@@ -71,6 +74,15 @@ namespace Lumina
         TVector<SInputAction>  Actions;
         TVector<SInputMappingContext> MappingContexts;
         THashMap<FName, int32> Lookup;
+
+        struct FChordBinding
+        {
+            SKey  Key;
+            int32 ActionIndex = 0;
+        };
+
+        // Every keyboard and mouse binding, most modifiers first.
+        TVector<FChordBinding> ChordBindings;
 
         SPlayerInputSettings   PlayerSettings;
 

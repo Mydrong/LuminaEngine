@@ -2,6 +2,7 @@
 #include "InputActionMap.h"
 
 #include "Config/InputSettings.h"
+#include "Containers/Algorithm.h"
 #include "Core/Object/ObjectCore.h"
 #include "Input/InputContext.h"
 #include "Log/Log.h"
@@ -10,7 +11,7 @@ namespace Lumina
 {
     namespace
     {
-        // A chord's modifiers must be held, while an extra modifier the chord does not name never blocks it.
+        // An extra modifier the chord does not name never blocks it, so W still walks while Shift sprints.
         bool ModifiersSatisfied(const SKey& Key, const FInputContext& Context)
         {
             return (!Key.bCtrl || Context.IsCtrlDownRaw())
@@ -18,16 +19,30 @@ namespace Lumina
                 && (!Key.bAlt || Context.IsAltDownRaw());
         }
 
+        int32 CountModifiers(const SKey& Key)
+        {
+            return int32(Key.bCtrl) + int32(Key.bShift) + int32(Key.bAlt);
+        }
+
+        // Key must be a valid keyboard or mouse binding.
+        bool IsChordDown(const SKey& Key, const FInputContext& Context)
+        {
+            return ModifiersSatisfied(Key, Context)
+                && (Key.IsMouse() ? Context.IsMouseButtonDownRaw(Key.MouseButton) : Context.IsKeyDownRaw(Key.Key));
+        }
+
         bool IsSKeyDown(const SKey& Key, const FInputContext& Context)
         {
-            switch (Key.Device)
+            if (!Key.IsValid())
             {
-            case EKeyDevice::Keyboard: return Key.IsValid() && ModifiersSatisfied(Key, Context) && Context.IsKeyDownRaw(Key.Key);
-            case EKeyDevice::Mouse:    return Key.IsValid() && ModifiersSatisfied(Key, Context) && Context.IsMouseButtonDownRaw(Key.MouseButton);
-            case EKeyDevice::Gamepad:  return Key.IsValid() && Context.GetGamepadRaw().IsButtonDown(Key.GamepadButton);
-            case EKeyDevice::None:     break;
+                return false;
             }
-            return false;
+            if (Key.IsGamepad())
+            {
+                return Context.GetGamepadRaw().IsButtonDown(Key.GamepadButton);
+            }
+            // A claim lasts only while its key is down.
+            return ModifiersSatisfied(Key, Context) && Context.GetClaimedChord(Key) == Key;
         }
 
         // The stick or trigger a gamepad axis source reads.
@@ -119,6 +134,22 @@ namespace Lumina
                 Binding.Key = Override.Key;
             }
         }
+
+        ChordBindings.Reset();
+        for (int32 i = 0; i < Actions.Num(); ++i)
+        {
+            for (const SInputActionBinding& Binding : Actions[i].Bindings)
+            {
+                if (Binding.Source == EInputAxisSource::Key && Binding.Key.IsValid() && !Binding.Key.IsGamepad())
+                {
+                    ChordBindings.Add({ Binding.Key, i });
+                }
+            }
+        }
+        Algo::StableSort(ChordBindings, [](const FChordBinding& A, const FChordBinding& B)
+        {
+            return CountModifiers(A.Key) > CountModifiers(B.Key);
+        });
 
         ToggleActions.Init(false, Actions.Num());
         for (const FName& Name : PlayerSettings.ToggleActions)
@@ -330,8 +361,22 @@ namespace Lumina
         return false;
     }
 
+    void FInputActionMap::ClaimChords(FInputContext& Context) const
+    {
+        for (const FChordBinding& Binding : ChordBindings)
+        {
+            if (IsChordDown(Binding.Key, Context) && !Context.GetClaimedChord(Binding.Key).IsValid()
+                && PassesGate(Actions[Binding.ActionIndex], Context))
+            {
+                Context.ClaimChord(Binding.Key);
+            }
+        }
+    }
+
     void FInputActionMap::UpdateContext(FInputContext& Context, float DeltaSeconds) const
     {
+        ClaimChords(Context);
+
         TVector<SInputActionState>& States = Context.GetMutableActionStates();
         TVector<FInputContext::FActionTriggerState>& Triggers = Context.GetMutableTriggerStates();
 

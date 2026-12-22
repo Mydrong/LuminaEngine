@@ -108,6 +108,7 @@ namespace Lumina
             const bool bPressed = Event.IsA<FMouseButtonPressedEvent>();
             const EMouseKey Button = static_cast<FMouseButtonEvent&>(Event).GetButton();
             MouseStates[(uint32)Button] = bPressed ? Input::EButtonState::Pressed : Input::EButtonState::Released;
+            MouseClaims[(uint32)Button].Clear();
             LastUsedDevice = EInputDevice::KeyboardMouse;
 
             SInputEvent Ev;
@@ -138,6 +139,11 @@ namespace Lumina
             else if (!Input::IsDown(State))
             {
                 State = Input::EButtonState::Held;
+            }
+
+            if (!bRepeat)
+            {
+                KeyClaims[(uint32)KeyEvent.GetKeyCode()].Clear();
             }
 
             SInputEvent Ev;
@@ -303,6 +309,8 @@ namespace Lumina
     {
         KeyStates = {};
         MouseStates = {};
+        KeyClaims = {};
+        MouseClaims = {};
         Gamepad = FGamepadState();
         MouseDeltaX = 0.0;
         MouseDeltaY = 0.0;
