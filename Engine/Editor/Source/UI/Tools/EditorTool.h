@@ -367,7 +367,7 @@ namespace Lumina
         void ReleaseEditorLookCapture();
 
         // Play and Simulate run on a transient world that is discarded on stop, so only an editor world is transacted.
-        bool CanTransact() const;
+        NODISCARD virtual bool CanTransact() const;
 
         // Edited names the entities the step changes so only their files are rewritten, or is empty when it may change any of them.
         virtual void BeginTransaction(TVector<ECS::FEntity> Edited = {});
@@ -393,6 +393,7 @@ namespace Lumina
         void SetViewportLookCapture(FInputViewport* Viewport, bool bCaptured);
 
         virtual bool AllowsUndoRedo() const { return true; }
+        virtual void OnPreUndoRedo() {}
         virtual void OnPostUndoRedo() {}
         bool CanUndo() const { return TransactionManager.CanUndo(); }
         bool CanRedo() const { return TransactionManager.CanRedo(); }
